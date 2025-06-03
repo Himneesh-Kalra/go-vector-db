@@ -3,10 +3,10 @@ package db
 import (
 	// "sort"
 
-	"github.com/Himneesh-Kalra/go-vector-db/config"
-	"github.com/Himneesh-Kalra/go-vector-db/search"
-	"github.com/Himneesh-Kalra/go-vector-db/storage"
-	// "github.com/Himneesh-Kalra/go-vector-db/utils"
+	"github.com/Himneesh-Kalra/go-vector-db/server/config"
+	"github.com/Himneesh-Kalra/go-vector-db/server/search"
+	"github.com/Himneesh-Kalra/go-vector-db/server/storage"
+	
 )
 
 var (

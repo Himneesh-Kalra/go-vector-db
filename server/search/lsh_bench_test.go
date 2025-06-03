@@ -5,7 +5,7 @@ import (
 	"math/rand"
 	"testing"
 
-	"github.com/Himneesh-Kalra/go-vector-db/models"
+	"github.com/Himneesh-Kalra/go-vector-db/server/models"
 )
 
 // Helper to generate large number of random vectors

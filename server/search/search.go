@@ -1,6 +1,6 @@
 package search
 
-import "github.com/Himneesh-Kalra/go-vector-db/models"
+import "github.com/Himneesh-Kalra/go-vector-db/server/models"
 
 type Result struct {
 	ID     string

@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/Himneesh-Kalra/go-vector-db/models"
+	"github.com/Himneesh-Kalra/go-vector-db/server/models"
 )
 
 func TestBruteSearch_TopK(t *testing.T) {

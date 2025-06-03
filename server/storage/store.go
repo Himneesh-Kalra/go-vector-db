@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/Himneesh-Kalra/go-vector-db/models"
+	"github.com/Himneesh-Kalra/go-vector-db/server/models"
 )
 
 func InsertVector(table string, vec models.Vector) {

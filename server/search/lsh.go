@@ -8,8 +8,8 @@ import (
 	"sort"
 	"time"
 
-	"github.com/Himneesh-Kalra/go-vector-db/models"
-	"github.com/Himneesh-Kalra/go-vector-db/utils"
+	"github.com/Himneesh-Kalra/go-vector-db/server/models"
+	"github.com/Himneesh-Kalra/go-vector-db/server/utils"
 )
 
 type LSHSearch struct {

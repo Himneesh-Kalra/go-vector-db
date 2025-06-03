@@ -5,7 +5,7 @@ import (
 	"math/rand"
 	"testing"
 
-	"github.com/Himneesh-Kalra/go-vector-db/models"
+	"github.com/Himneesh-Kalra/go-vector-db/server/models"
 )
 
 func generateVectors(n, dim int) map[string]models.Vector {

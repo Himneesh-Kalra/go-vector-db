@@ -11,7 +11,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/Himneesh-Kalra/go-vector-db/models"
+	"github.com/Himneesh-Kalra/go-vector-db/server/models"
 )
 
 var DataDir string

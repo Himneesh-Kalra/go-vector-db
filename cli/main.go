@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Himneesh-Kalra/go-vec-cli/config"
+	"github.com/Himneesh-Kalra/go-vector-db/cli/config"
 	"github.com/c-bata/go-prompt"
 	"golang.org/x/term"
 )

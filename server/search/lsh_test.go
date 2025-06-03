@@ -3,7 +3,7 @@ package search
 import (
 	"testing"
 
-	"github.com/Himneesh-Kalra/go-vector-db/models"
+	"github.com/Himneesh-Kalra/go-vector-db/server/models"
 )
 
 func createSampleVectors() map[string]models.Vector {

@@ -1,4 +1,4 @@
-module github.com/Himneesh-Kalra/go-vector-db
+module github.com/Himneesh-Kalra/go-vector-db/server
 
 go 1.22.2
 

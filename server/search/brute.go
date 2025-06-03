@@ -3,9 +3,9 @@ package search
 import (
 	"sort"
 
-	"github.com/Himneesh-Kalra/go-vector-db/models"
-	// "github.com/Himneesh-Kalra/go-vector-db/storage"
-	"github.com/Himneesh-Kalra/go-vector-db/utils"
+	"github.com/Himneesh-Kalra/go-vector-db/server/models"
+	
+	"github.com/Himneesh-Kalra/go-vector-db/server/utils"
 )
 
 type BruteSearch struct{}

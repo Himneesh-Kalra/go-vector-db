@@ -1,4 +1,4 @@
-module github.com/Himneesh-Kalra/go-vec-cli
+module github.com/Himneesh-Kalra/go-vector-db/cli
 
 go 1.23.0
 

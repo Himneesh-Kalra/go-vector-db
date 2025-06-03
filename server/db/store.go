@@ -3,10 +3,8 @@ package db
 import (
 	"fmt"
 
-	"github.com/Himneesh-Kalra/go-vector-db/models"
+	"github.com/Himneesh-Kalra/go-vector-db/server/models"
 )
-
-
 
 var VectorStore = make(map[string]models.Vector)
 

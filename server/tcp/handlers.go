@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Himneesh-Kalra/go-vector-db/db"
-	"github.com/Himneesh-Kalra/go-vector-db/models"
-	"github.com/Himneesh-Kalra/go-vector-db/storage"
+	"github.com/Himneesh-Kalra/go-vector-db/server/db"
+	"github.com/Himneesh-Kalra/go-vector-db/server/models"
+	"github.com/Himneesh-Kalra/go-vector-db/server/storage"
 )
 
 // CLI GETALL Vectors

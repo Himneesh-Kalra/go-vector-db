@@ -5,13 +5,12 @@ import (
 	"log"
 	"sync"
 
-	"github.com/Himneesh-Kalra/go-vector-db/api"
-	"github.com/Himneesh-Kalra/go-vector-db/config"
-	"github.com/Himneesh-Kalra/go-vector-db/db"
-	"github.com/Himneesh-Kalra/go-vector-db/tcp"
+	"github.com/Himneesh-Kalra/go-vector-db/server/api"
+	"github.com/Himneesh-Kalra/go-vector-db/server/config"
+	"github.com/Himneesh-Kalra/go-vector-db/server/db"
+	"github.com/Himneesh-Kalra/go-vector-db/server/tcp"
 
-	// "github.com/Himneesh-Kalra/go-vector-db/search"
-	"github.com/Himneesh-Kalra/go-vector-db/storage"
+	"github.com/Himneesh-Kalra/go-vector-db/server/storage"
 )
 
 func main() {

@@ -2,9 +2,9 @@ package api
 
 import (
 	// "github.com/Himneesh-Kalra/go-vector-db/db"
-	"github.com/Himneesh-Kalra/go-vector-db/db"
-	"github.com/Himneesh-Kalra/go-vector-db/models"
-	"github.com/Himneesh-Kalra/go-vector-db/storage"
+	"github.com/Himneesh-Kalra/go-vector-db/server/db"
+	"github.com/Himneesh-Kalra/go-vector-db/server/models"
+	"github.com/Himneesh-Kalra/go-vector-db/server/storage"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -47,7 +47,7 @@ func SetupRoutes() *fiber.App {
 		}
 		return c.JSON(data)
 	})
-	
+
 	//TOPK Search
 	app.Post("/search/:table", func(c *fiber.Ctx) error {
 		var req SearchRequest
