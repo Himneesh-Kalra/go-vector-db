@@ -28,6 +28,5 @@ func LoadConfig() error {
 		return fmt.Errorf("decode config: %v", err)
 	}
 
-	fmt.Printf("loaded config: %+v\n", &CLIConfig)
 	return nil
 }

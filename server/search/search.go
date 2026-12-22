@@ -8,7 +8,15 @@ type Result struct {
 	Values []float32
 }
 
-// Interface
+// VectorSearch defines the interface for Top-K vector similarity search.
 type VectorSearch interface {
 	TopK(query []float32, k int, tableName string, table map[string]models.Vector) []Result
+}
+
+// IndexUpdater is an optional interface implemented by indexed searchers
+// that need incremental updates when vectors are inserted or deleted.
+type IndexUpdater interface {
+	Upsert(tableName string, vec models.Vector)
+	Delete(tableName string, id string)
+	ResetTable(tableName string)
 }

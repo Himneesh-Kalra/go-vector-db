@@ -39,7 +39,7 @@ func main() {
 		fmt.Println("******* Using Brute Search ********")
 
 	case "lsh":
-		db.UseLSH(10)
+		db.UseLSH(0)
 		fmt.Println("******* Using LSH Search ********")
 	default:
 		log.Fatalf("Unknown algorithm: %s", config.AppConfig.SearchAlgorithm)

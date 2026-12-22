@@ -2,15 +2,11 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"fmt"
 	"log"
 	"net"
 	"os"
-	"os/signal"
 	"strings"
-	"sync"
-	"syscall"
 	"time"
 
 	"github.com/Himneesh-Kalra/go-vector-db/cli/config"
@@ -18,171 +14,150 @@ import (
 	"golang.org/x/term"
 )
 
-var (
-	conn         net.Conn
-	exitChan     = make(chan struct{})
-	outputMux    sync.Mutex
-	promptActive bool
-)
+const replyTimeout = 30 * time.Second
+
+// client sends one command at a time and waits for its reply, so output never
+// lands on top of the prompt.
+type client struct {
+	conn   net.Conn
+	reader *bufio.Reader
+	done   bool // set on exit or when the connection is lost
+}
 
 func main() {
-	// Print welcome message
-	printOutput("Welcome to Vec-CLI\n")
-
-	// Save and restore terminal state
-	oldState, err := term.MakeRaw(int(os.Stdin.Fd()))
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer term.Restore(int(os.Stdin.Fd()), oldState)
-
-	// Load configuration
 	if err := config.LoadConfig(); err != nil {
 		log.Fatalf("Config error: %v", err)
 	}
-	printOutput("✓ Configuration loaded successfully\n")
 
-	// Connect to server
 	tcpAddr := config.CLIConfig.TCPAddr
-	conn, err = net.Dial("tcp", tcpAddr)
+	conn, err := net.Dial("tcp", tcpAddr)
 	if err != nil {
-		printOutput(fmt.Sprintf("❌ Failed to connect to %s: %v\n", tcpAddr, err))
+		fmt.Printf("❌ Failed to connect to %s: %v\n", tcpAddr, err)
 		os.Exit(1)
 	}
 	defer conn.Close()
+	c := &client{conn: conn, reader: bufio.NewReader(conn)}
 
-	printOutput(fmt.Sprintf("✓ Connected to VecDB server at %s\n", tcpAddr))
-	printOutput("Type 'help' for commands or 'exit' to quit\n")
+	// Piped input has no terminal to draw a prompt on: run each line in turn.
+	fd := int(os.Stdin.Fd())
+	if !term.IsTerminal(fd) {
+		scanner := bufio.NewScanner(os.Stdin)
+		scanner.Buffer(nil, 64<<20)
+		for !c.done && scanner.Scan() {
+			c.execute(scanner.Text())
+		}
+		if err := scanner.Err(); err != nil {
+			log.Fatalf("Read input: %v", err)
+		}
+		return
+	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	// go-prompt manages raw mode itself. Keep the starting state so that every
+	// way out puts the terminal back.
+	state, err := term.GetState(fd)
+	if err != nil {
+		log.Fatal(err)
+	}
+	restore := func() { _ = term.Restore(fd, state) }
+	defer restore()
 
-	// Signal handling
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
-	go func() {
-		<-sigChan
-		printOutput("\nReceived interrupt. Exiting...\n")
-		cancel()
-		close(exitChan)
-	}()
+	fmt.Printf("Welcome to Vec-CLI\n✓ Connected to VecDB server at %s\n", tcpAddr)
+	fmt.Println("Type 'help' for commands or 'exit' to quit")
 
-	// Start server listener
-	go listenForServer(ctx)
-
-	// Configure prompt
-	p := prompt.New(
-		executor,
+	prompt.New(
+		c.execute,
 		completer,
 		prompt.OptionPrefix("vecDB> "),
 		prompt.OptionTitle("VecDB CLI"),
 		prompt.OptionAddKeyBind(prompt.KeyBind{
 			Key: prompt.ControlC,
-			Fn:  func(*prompt.Buffer) { cancel(); close(exitChan) },
+			Fn: func(*prompt.Buffer) {
+				restore()
+				fmt.Println("\n✓ Goodbye!")
+				os.Exit(0)
+			},
 		}),
 		prompt.OptionMaxSuggestion(10),
-		prompt.OptionShowCompletionAtStart(),
 		prompt.OptionCompletionWordSeparator(" "),
-	)
+		prompt.OptionSetExitCheckerOnInput(func(_ string, entered bool) bool {
+			return entered && c.done
+		}),
+	).Run()
 
-	// Run prompt
-	promptActive = true
-	go func() {
-		p.Run()
-		promptActive = false
-		close(exitChan)
-	}()
-
-	// Wait for exit
-	<-exitChan
-	printOutput("\n✓ Connection closed. Goodbye!\n")
+	fmt.Println("✓ Goodbye!")
 }
 
-// Centralized output function to handle all terminal writes
-func printOutput(message string) {
-	outputMux.Lock()
-	defer outputMux.Unlock()
-
-	// Temporarily disable prompt redraw to prevent interference
-	wasPromptActive := promptActive
-	if promptActive {
-		promptActive = false
-		// Clear the current prompt line
-		fmt.Print("\r\033[K")
-	}
-
-	// Print the message
-	fmt.Print(message)
-
-	// Restore prompt state and add a small delay for terminal stability
-	promptActive = wasPromptActive
-	time.Sleep(20 * time.Millisecond) // Increased delay for better stability
-}
-
-func executor(input string) {
-	if conn == nil {
-		printOutput("Not connected. Exiting...\n")
-		return
-	}
-
+func (c *client) execute(input string) {
 	input = strings.TrimSpace(input)
-	if input == "" {
-		return
-	}
-
-	upperInput := strings.ToUpper(input)
-	switch upperInput {
-	case "EXIT", "QUIT":
-		conn.Write([]byte("EXIT\n"))
-		close(exitChan)
+	switch strings.ToUpper(input) {
+	case "":
 		return
 	case "HELP":
 		printHelp()
 		return
 	case "CLEAR", "CLS":
-		// Clear screen and reprint welcome message
-		outputMux.Lock()
 		fmt.Print("\033[2J\033[H")
-		outputMux.Unlock()
-		printOutput("Welcome to Vec-CLI\n")
-		printOutput(fmt.Sprintf("✓ Connected to VecDB server at %s\n", config.CLIConfig.TCPAddr))
-		printOutput("Type 'help' for commands or 'exit' to quit\n")
 		return
+	case "QUIT":
+		input = "EXIT"
 	}
 
-	// Send command to server
-	_, err := conn.Write([]byte(input + "\n"))
-	if err != nil && !strings.Contains(err.Error(), "closed network connection") {
-		printOutput(fmt.Sprintf("❌ Error sending command: %v\n", err))
+	reply, err := c.send(input)
+	if reply != "" {
+		fmt.Println(reply)
+	}
+	if err != nil {
+		fmt.Printf("❌ Connection to server lost: %v\n", err)
+		c.done = true
+		return
+	}
+	if strings.EqualFold(input, "EXIT") {
+		c.done = true
 	}
 }
 
-func listenForServer(ctx context.Context) {
-	reader := bufio.NewReader(conn)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		default:
-			message, err := reader.ReadString('\n')
-			if err != nil {
-				if ctx.Err() == nil {
-					printOutput("\n❌ Connection to server lost\n")
-					close(exitChan)
-				}
-				return
-			}
+func (c *client) send(command string) (string, error) {
+	if err := c.conn.SetDeadline(time.Now().Add(replyTimeout)); err != nil {
+		return "", err
+	}
+	if _, err := c.conn.Write([]byte(command + "\n")); err != nil {
+		return "", err
+	}
+	return readReply(c.reader)
+}
 
-			// Print server response
-			message = strings.TrimSpace(message)
-			if message != "" {
-				printOutput(fmt.Sprintf("Server: %s\n", message))
+// readReply reads exactly one reply from the server. Most replies are one line.
+// GETALL and GETK send a header followed by indented JSON, which ends at the
+// first unindented closing bracket.
+func readReply(r *bufio.Reader) (string, error) {
+	var lines []string
+	next := func() (string, error) {
+		line, err := r.ReadString('\n')
+		line = strings.TrimRight(line, "\r\n")
+		if line != "" {
+			lines = append(lines, line)
+		}
+		return line, err
+	}
+
+	line, err := next()
+	if err == nil && (strings.HasPrefix(line, "Data from ") || strings.HasPrefix(line, "TOPK Results from Table: ")) {
+		line, err = next()
+		if line == "{" || line == "[" {
+			for err == nil && line != "}" && line != "]" {
+				line, err = next()
 			}
 		}
 	}
+	return strings.Join(lines, "\n"), err
 }
 
+// completer suggests command names while the first word is being typed.
 func completer(d prompt.Document) []prompt.Suggest {
+	typed := d.TextBeforeCursor()
+	if typed == "" || strings.Contains(typed, " ") {
+		return nil
+	}
 	suggestions := []prompt.Suggest{
 		{Text: "INSERT", Description: "Insert a vector into a table"},
 		{Text: "GETALL", Description: "Get all vectors from a table"},
@@ -193,18 +168,19 @@ func completer(d prompt.Document) []prompt.Suggest {
 		{Text: "CLEAR", Description: "Clear the screen"},
 		{Text: "EXIT", Description: "Exit the CLI"},
 	}
-	return prompt.FilterHasPrefix(suggestions, d.GetWordBeforeCursor(), true)
+	return prompt.FilterHasPrefix(suggestions, typed, true)
 }
 
 func printHelp() {
-	helpText := "\nAvailable Commands:\n" +
-		"  INSERT  - Insert a vector into a table\n" +
-		"  GETALL  - Get all vectors from a table\n" +
-		"  GETK    - Search for TopK similar vectors\n" +
-		"  DELETE  - Delete a vector from a table\n" +
-		"  PING    - Test server connectivity\n" +
-		"  CLEAR   - Clear the screen\n" +
-		"  HELP    - Show this help message\n" +
-		"  EXIT    - Exit the CLI\n"
-	printOutput(helpText)
+	fmt.Print(`
+Available Commands:
+  INSERT <table> <json>      Insert a vector into a table
+  GETALL <table>             Get all vectors from a table
+  GETK <table> <k> <json>    Search for TopK similar vectors
+  DELETE <table> <id>        Delete a vector from a table
+  PING                       Test server connectivity
+  CLEAR                      Clear the screen
+  HELP                       Show this help message
+  EXIT                       Exit the CLI
+`)
 }

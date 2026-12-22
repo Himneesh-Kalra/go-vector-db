@@ -18,7 +18,11 @@ func GetAllHandler(conn net.Conn, args []string) {
 		fmt.Fprintln(conn, "Usage: GETALL <tablename>")
 		return
 	}
-	tableName := args[1]
+	tableName := strings.TrimSpace(args[1])
+	if err := storage.ValidateTableName(tableName); err != nil {
+		fmt.Fprintf(conn, "Error: %v\n", err)
+		return
+	}
 	data, ok := storage.GetTable(tableName)
 	if !ok {
 		fmt.Fprintln(conn, "Table does not exist")
@@ -36,95 +40,89 @@ func GetAllHandler(conn net.Conn, args []string) {
 
 // CLI Insert Vector
 func InsertHandler(conn net.Conn, args []string) {
-	fmt.Println("args: ", args)
-	fmt.Println("lengts of args : ", len(args))
-
 	if len(args) < 2 {
-		fmt.Fprintln(conn, "Usage INSERT <tablename> <jsonpayload>")
+		fmt.Fprintln(conn, "Usage: INSERT <tablename> <jsonpayload>")
 		return
 	}
 
 	rawCommand := args[1]
-	fmt.Println("Raw command: ", rawCommand)
-
 	spaceIndex := strings.Index(rawCommand, " ")
-	fmt.Println("first space occurence: ", spaceIndex)
 	if spaceIndex == -1 {
 		fmt.Fprintln(conn, "Invalid Format. Json payload is missing...")
 		return
 	}
 	tableName := rawCommand[:spaceIndex]
-	payload := string(rawCommand[spaceIndex+1:])
-
-	if strings.HasPrefix(payload, "'") && strings.HasSuffix(payload, "'") {
-		payload = strings.Trim(payload, "'")
+	if err := storage.ValidateTableName(tableName); err != nil {
+		fmt.Fprintf(conn, "Error: %v\n", err)
+		return
 	}
+	payload := strings.TrimSpace(rawCommand[spaceIndex+1:])
 
-	fmt.Printf("Received payload : %s\n", payload)
+	if strings.HasPrefix(payload, "'") && strings.HasSuffix(payload, "'") && len(payload) >= 2 {
+		payload = payload[1 : len(payload)-1]
+	}
 
 	var vector models.Vector
 	if err := json.Unmarshal([]byte(payload), &vector); err != nil {
 		fmt.Fprintln(conn, "Invalid JSON format")
 		return
 	}
+	if vector.ID == "" || len(vector.Values) == 0 {
+		fmt.Fprintln(conn, "Error: vector id and values are required")
+		return
+	}
 
-	storage.InsertVector(tableName, vector)
+	if err := db.InsertVector(tableName, vector); err != nil {
+		fmt.Fprintf(conn, "Error inserting vector: %v\n", err)
+		return
+	}
 	fmt.Fprintf(conn, "Vector inserted into table %s\n", tableName)
 }
 
 // CLI GETK vectors
 func GetKHandler(conn net.Conn, args []string) {
-	fmt.Println("args: ", args)
-	fmt.Println("Length of args: ", len(args))
-
 	if len(args) < 2 {
-		fmt.Fprintln(conn, "Usage GETK <tablename> <k> <jsonpayload>")
+		fmt.Fprintln(conn, "Usage: GETK <tablename> <k> <jsonpayload>")
 		return
 	}
 
 	rawCommand := args[1]
-	fmt.Println("rawcommand: ", rawCommand)
-
 	firstSpaceIndex := strings.Index(rawCommand, " ")
-	fmt.Println("First space occurence: ", firstSpaceIndex)
 	if firstSpaceIndex == -1 {
 		fmt.Fprintln(conn, "Invalid format, json payload is missing...")
 		return
 	}
 	tableName := rawCommand[:firstSpaceIndex]
-	fmt.Println("Table name: ", tableName)
+	if err := storage.ValidateTableName(tableName); err != nil {
+		fmt.Fprintf(conn, "Error: %v\n", err)
+		return
+	}
 
 	afterTableName := rawCommand[firstSpaceIndex+1:]
-
 	secondSpaceIndex := strings.Index(afterTableName, " ")
 	if secondSpaceIndex == -1 {
-		fmt.Fprintln(conn, "invalid format, k value is missing ")
+		fmt.Fprintln(conn, "Invalid format, query vector is missing")
 		return
 	}
-	secondSpaceIndex += firstSpaceIndex + 1
-	fmt.Println("second space occurence: ", secondSpaceIndex)
 
-	rawK := rawCommand[firstSpaceIndex+1 : secondSpaceIndex]
+	rawK := afterTableName[:secondSpaceIndex]
 	k, err := strconv.Atoi(rawK)
-	if err != nil {
-		fmt.Println("Error. Could not parse K ", err)
+	if err != nil || k <= 0 {
+		fmt.Fprintln(conn, "Error: k must be a positive integer")
 		return
 	}
-	fmt.Println("Value of K: ", k)
 
-	payload := string(rawCommand[secondSpaceIndex+1:])
-
-	if strings.HasPrefix(payload, "'") && strings.HasSuffix(payload, "'") {
-		payload = strings.Trim(payload, "'")
+	payload := strings.TrimSpace(afterTableName[secondSpaceIndex+1:])
+	if strings.HasPrefix(payload, "'") && strings.HasSuffix(payload, "'") && len(payload) >= 2 {
+		payload = payload[1 : len(payload)-1]
 	}
-
-	fmt.Println("payload recieved: ", payload)
 
 	var query []float32
 	if err := json.Unmarshal([]byte(payload), &query); err != nil {
-		fmt.Fprintln(conn, "invalid json format")
+		fmt.Fprintln(conn, "Invalid JSON format")
 		return
 	}
+
 	results := db.SearchTopK(query, k, tableName)
 	jsonData, err := json.MarshalIndent(results, "", "  ")
 	if err != nil {
@@ -132,35 +130,37 @@ func GetKHandler(conn net.Conn, args []string) {
 		return
 	}
 	fmt.Fprintf(conn, "TOPK Results from Table: %s\n%s\n", tableName, string(jsonData))
-
 }
 
 // CLI Delete Vector
 func DeleteHandler(conn net.Conn, args []string) {
 	if len(args) < 2 {
-		fmt.Fprintln(conn, "Usage DELETE <tablename> <id>")
+		fmt.Fprintln(conn, "Usage: DELETE <tablename> <id>")
+		return
 	}
 
 	rawCommand := args[1]
-	fmt.Println("raw command: ", rawCommand)
-
 	spaceIndex := strings.Index(rawCommand, " ")
-	fmt.Println("first space occurence at index: ", spaceIndex)
-
 	if spaceIndex == -1 {
-		fmt.Fprintln(conn, "invalid format, id is missing")
+		fmt.Fprintln(conn, "Invalid format, id is missing")
 		return
 	}
 
 	tableName := rawCommand[:spaceIndex]
-	fmt.Println("Table name: ", tableName)
+	if err := storage.ValidateTableName(tableName); err != nil {
+		fmt.Fprintf(conn, "Error: %v\n", err)
+		return
+	}
+	vectorID := strings.TrimSpace(rawCommand[spaceIndex+1:])
 
-	vectorID := rawCommand[spaceIndex+1:]
-
-	deleted := storage.DeleteVector(tableName, vectorID)
+	deleted, err := db.DeleteVector(tableName, vectorID)
+	if err != nil {
+		fmt.Fprintf(conn, "Error deleting vector: %v\n", err)
+		return
+	}
 	if !deleted {
 		fmt.Fprintln(conn, "Could not delete vector")
 		return
 	}
-	fmt.Fprintf(conn, "Vector: %s deleted from table: %s  Successfully...", vectorID, tableName)
+	fmt.Fprintf(conn, "Vector: %s deleted from table: %s successfully\n", vectorID, tableName)
 }

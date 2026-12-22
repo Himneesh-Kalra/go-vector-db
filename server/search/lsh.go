@@ -1,206 +1,297 @@
 package search
 
 import (
-	"fmt"
-	// "log"
 	"math"
 	"math/rand"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/Himneesh-Kalra/go-vector-db/server/models"
 	"github.com/Himneesh-Kalra/go-vector-db/server/utils"
 )
 
+const (
+	defaultLSHL = 5
+	defaultLSHK = 6
+	maxLSHK     = 64
+)
+
+type lshTableIndex struct {
+	dim      int
+	planes   [][][]float32
+	buckets  []map[uint64]map[string]struct{}
+	idHashes map[string][]uint64
+}
+
+// LSHSearch implements race-safe, per-table random-hyperplane LSH for cosine similarity.
+// Each table owns its own dimension, hyperplanes, and hash buckets, so tables with
+// different vector dimensions never corrupt one another.
 type LSHSearch struct {
-	K           int // no of bits (hyperplanes) per hash
-	L           int // no of hash tables
-	Dim         int // dimension of vectors
-	hashtables  map[string][]map[string]map[string]bool
-	planes      [][][]float32
-	fullVectors map[string]map[string]models.Vector
-	rng         *rand.Rand
+	K   int // number of hyperplanes (bits) per hash table, clamped to [1, 64]
+	L   int // number of hash tables, minimum 1
+	Dim int // default dimension hint (0 means infer per table)
+
+	mu     sync.RWMutex
+	tables map[string]*lshTableIndex
+	rng    *rand.Rand
 }
 
 func NewLSHSearch(L int, K int, dim int) *LSHSearch {
-	src := rand.NewSource(time.Now().UnixNano())
-	if dim <= 0 {
-		dim = 4
-		fmt.Println(dim)
-
-		// log.Fatalln("Invalid dimension : must be positive")
-
+	if L <= 0 {
+		L = defaultLSHL
+	}
+	if K <= 0 {
+		K = defaultLSHK
+	}
+	if K > maxLSHK {
+		K = maxLSHK
+	}
+	if dim < 0 {
+		dim = 0
 	}
 
-	lsh := LSHSearch{
-		L:           L,
-		K:           K,
-		Dim:         dim,
-		hashtables:  make(map[string][]map[string]map[string]bool),
-		fullVectors: make(map[string]map[string]models.Vector),
-		rng:         rand.New(src),
+	return &LSHSearch{
+		L:      L,
+		K:      K,
+		Dim:    dim,
+		tables: make(map[string]*lshTableIndex),
+		rng:    rand.New(rand.NewSource(time.Now().UnixNano())),
 	}
-
-	lsh.generatePlanes()
-	return &lsh
 }
 
-func (l *LSHSearch) indexTable(table string, vectors map[string]models.Vector) {
-
-	l.fullVectors[table] = vectors
-
-	tables := make([]map[string]map[string]bool, l.L)
-
-	for i := range tables {
-		tables[i] = make(map[string]map[string]bool)
-	}
-
-	for id, vec := range vectors {
-		normalizedVec := normalizeVector(vec.Values)
-		for ti := 0; ti < l.L; ti++ {
-			sig := make([]byte, l.K)
-			for hi := 0; hi < l.K; hi++ {
-				if utils.Dot(normalizedVec, l.planes[ti][hi]) >= 0 {
-					sig[hi] = '1'
-				} else {
-					sig[hi] = '0'
+func (l *LSHSearch) generatePlanesLocked(dim int) [][][]float32 {
+	planes := make([][][]float32, l.L)
+	for i := 0; i < l.L; i++ {
+		planes[i] = make([][]float32, l.K)
+		for j := 0; j < l.K; j++ {
+			vec := make([]float32, dim)
+			totalNorm := float64(0)
+			for d := 0; d < dim; d++ {
+				v := l.rng.NormFloat64()
+				vec[d] = float32(v)
+				totalNorm += v * v
+			}
+			if totalNorm > 1e-9 {
+				normFactor := float32(1.0 / math.Sqrt(totalNorm))
+				for d := 0; d < dim; d++ {
+					vec[d] *= normFactor
 				}
 			}
-			key := string(sig)
-
-			if tables[ti][key] == nil {
-				tables[ti][key] = make(map[string]bool)
-			}
-			tables[ti][key][id] = true
+			planes[i][j] = vec
 		}
 	}
-	l.hashtables[table] = tables
+	return planes
 }
 
-func (l *LSHSearch) TopK(query []float32, k int, tableName string, table map[string]models.Vector) []Result {
-
-	fmt.Println("Before normalizing: ", query)
-
-	query = normalizeVector(query)
-
-	fmt.Println("After normalizing: ", query)
-
-	if l.Dim != len(query) {
-		l.Dim = len(query)
-		fmt.Println("New dim is ", l.Dim)
-		l.generatePlanes()
+func (l *LSHSearch) newTableIndexLocked(dim int) *lshTableIndex {
+	buckets := make([]map[uint64]map[string]struct{}, l.L)
+	for i := range buckets {
+		buckets[i] = make(map[uint64]map[string]struct{})
 	}
-	// if l.Dim == 0 {
-	// 	l.Dim = len(query)
-	// 	l.generatePlanes()
-	// }
-
-	if _, ok := l.hashtables[tableName]; !ok {
-		fmt.Printf("Indexing table %s with lsh ... \n", tableName)
-		l.indexTable(tableName, table)
+	return &lshTableIndex{
+		dim:      dim,
+		planes:   l.generatePlanesLocked(dim),
+		buckets:  buckets,
+		idHashes: make(map[string][]uint64),
 	}
+}
 
-	hashTables, ok := l.hashtables[tableName]
+func (idx *lshTableIndex) computeHashes(normalizedVec []float32, L, K int) []uint64 {
+	hashes := make([]uint64, L)
+	for ti := 0; ti < L; ti++ {
+		var sig uint64
+		for hi := 0; hi < K; hi++ {
+			if utils.Dot(normalizedVec, idx.planes[ti][hi]) >= 0 {
+				sig |= 1 << uint(hi)
+			}
+		}
+		hashes[ti] = sig
+	}
+	return hashes
+}
+
+func (idx *lshTableIndex) removeID(id string) {
+	oldHashes, ok := idx.idHashes[id]
 	if !ok {
-		fmt.Println("No hashtable found for table : ", tableName)
+		return
+	}
+	for ti, sig := range oldHashes {
+		if bucket, exists := idx.buckets[ti][sig]; exists {
+			delete(bucket, id)
+			if len(bucket) == 0 {
+				delete(idx.buckets[ti], sig)
+			}
+		}
+	}
+	delete(idx.idHashes, id)
+}
+
+func (idx *lshTableIndex) upsert(vec models.Vector, L, K int) {
+	if len(vec.Values) != idx.dim {
+		return
+	}
+	idx.removeID(vec.ID)
+	normalized := normalizeVector(vec.Values)
+	hashes := idx.computeHashes(normalized, L, K)
+	for ti, sig := range hashes {
+		if idx.buckets[ti][sig] == nil {
+			idx.buckets[ti][sig] = make(map[string]struct{})
+		}
+		idx.buckets[ti][sig][vec.ID] = struct{}{}
+	}
+	idx.idHashes[vec.ID] = hashes
+}
+
+// indexTable builds (or rebuilds) the LSH index for a single table.
+func (l *LSHSearch) indexTable(table string, vectors map[string]models.Vector) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.buildTableLocked(table, vectors)
+}
+
+func (l *LSHSearch) buildTableLocked(table string, vectors map[string]models.Vector) *lshTableIndex {
+	// The size comes from the stored vectors, never from a query.
+	dim := models.DominantDim(vectors, "")
+	if dim == 0 {
 		return nil
 	}
 
-	fmt.Printf("Using lsh search for table %s . \n", tableName)
-
-	candidates := make(map[string]bool)
-
-	for ti := 0; ti < l.L; ti++ {
-		sig := make([]byte, l.K)
-
-		for hi := 0; hi < l.K; hi++ {
-			dot := utils.Dot(query, l.planes[ti][hi])
-			fmt.Printf("Dot product with plane [%d][%d]  :  %f\n", ti, hi, dot)
-			if dot >= 0 {
-				sig[hi] = '1'
-			} else {
-				sig[hi] = '0'
-			}
-			fmt.Printf("Signature = [ %c ] \n", sig[hi])
+	idx := l.newTableIndexLocked(dim)
+	for id, vec := range vectors {
+		if vec.ID == "" {
+			vec.ID = id
 		}
-		key := string(sig)
+		idx.upsert(vec, l.L, l.K)
+	}
+	l.tables[table] = idx
+	return idx
+}
 
-		if ids, ok := hashTables[ti][key]; ok {
-			fmt.Printf("Table %d, Signatuure %s, fouund %d candidates \n", ti, key, len(ids))
-			for id := range ids {
-				candidates[id] = true
+// Upsert incrementally inserts or updates a single vector in the table's LSH index.
+// If the table is not yet indexed, it is skipped until first query or build.
+func (l *LSHSearch) Upsert(tableName string, vec models.Vector) {
+	if len(vec.Values) == 0 {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	idx, ok := l.tables[tableName]
+	if !ok {
+		return
+	}
+	if idx.dim != len(vec.Values) {
+		return
+	}
+	idx.upsert(vec, l.L, l.K)
+}
+
+// Delete removes a vector ID from the table's LSH index without leaving ghost entries.
+func (l *LSHSearch) Delete(tableName string, id string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	idx, ok := l.tables[tableName]
+	if !ok {
+		return
+	}
+	idx.removeID(id)
+	if len(idx.idHashes) == 0 {
+		delete(l.tables, tableName) // the table may next hold a different vector size
+	}
+}
+
+// ResetTable drops a table's cached LSH index so it will be rebuilt on the next query.
+func (l *LSHSearch) ResetTable(tableName string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.tables, tableName)
+}
+
+func (l *LSHSearch) TopK(query []float32, k int, tableName string, table map[string]models.Vector) []Result {
+	if k <= 0 || len(query) == 0 || len(table) == 0 {
+		return []Result{}
+	}
+
+	normQuery := normalizeVector(query)
+
+	// Acquire read lock first for the fast path.
+	l.mu.RLock()
+	idx, ok := l.tables[tableName]
+	var candidates map[string]struct{}
+	if ok && idx.dim == len(normQuery) {
+		candidates = l.queryCandidatesLocked(idx, normQuery)
+		l.mu.RUnlock()
+	} else {
+		l.mu.RUnlock()
+		// Slow path: index the table if missing, or fall back to brute force if dim differs.
+		if !ok {
+			l.mu.Lock()
+			idx, ok = l.tables[tableName]
+			if !ok {
+				idx = l.buildTableLocked(tableName, table)
 			}
+			if idx != nil && idx.dim == len(normQuery) {
+				candidates = l.queryCandidatesLocked(idx, normQuery)
+			}
+			l.mu.Unlock()
+		}
+		if idx == nil || idx.dim != len(normQuery) {
+			return BruteSearch{}.TopK(normQuery, k, tableName, table)
 		}
 	}
 
-	if len(candidates) == 0 {
-		fmt.Println("No candidates found using LSH , falling back to brute search")
-		bruteSearch := BruteSearch{}
-		return bruteSearch.TopK(query, k, tableName, table)
-	}
 	results := make([]Result, 0, len(candidates))
 	for id := range candidates {
-		vec, ok := table[id]
-		if !ok {
+		vec, exists := table[id]
+		if !exists || len(vec.Values) != len(normQuery) {
 			continue
 		}
-		score := utils.CosineSimilarity(query, vec.Values)
+		score := utils.CosineSimilarity(normQuery, vec.Values)
 		results = append(results, Result{
 			ID:     id,
 			Score:  score,
 			Values: vec.Values,
 		})
 	}
+	// Too few candidates to answer the query: scan the whole table.
+	if len(results) < min(k, len(table)) {
+		return BruteSearch{}.TopK(normQuery, k, tableName, table)
+	}
+
 	sort.Slice(results, func(i int, j int) bool {
 		return results[i].Score > results[j].Score
 	})
-
 	if len(results) > k {
 		return results[:k]
 	}
 	return results
-
 }
 
-func (l *LSHSearch) generatePlanes() {
-	l.planes = make([][][]float32, l.L)
-	for i := 0; i < l.L; i++ {
-
-		l.planes[i] = make([][]float32, l.K)
-		for j := 0; j < l.K; j++ {
-
-			vec := make([]float32, l.Dim)
-			totalNorm := float64(0)
-
-			for d := 0; d < l.Dim; d++ {
-				v := l.rng.NormFloat64()
-				vec[d] = float32(v)
-				totalNorm += v * v
+func (l *LSHSearch) queryCandidatesLocked(idx *lshTableIndex, normQuery []float32) map[string]struct{} {
+	hashes := idx.computeHashes(normQuery, l.L, l.K)
+	candidates := make(map[string]struct{})
+	for ti, sig := range hashes {
+		if ids, exists := idx.buckets[ti][sig]; exists {
+			for id := range ids {
+				candidates[id] = struct{}{}
 			}
-
-			if totalNorm > 1e-9 {
-				normFactor := float32(1.0 / math.Sqrt(totalNorm))
-				for d := 0; d < l.Dim; d++ {
-					vec[d] *= normFactor
-				}
-			}
-
-			l.planes[i][j] = vec
-
 		}
 	}
+	return candidates
 }
 
 func normalizeVector(vec []float32) []float32 {
-	norm := float32(0)
+	var normSq float32
 	for _, v := range vec {
-		norm += v * v
+		normSq += v * v
 	}
-
-	norm = float32(math.Sqrt(float64(norm)))
-
+	norm := float32(math.Sqrt(float64(normSq)))
 	if norm < 1e-6 {
-		return vec
+		out := make([]float32, len(vec))
+		copy(out, vec)
+		return out
 	}
 	normalized := make([]float32, len(vec))
 	for i, v := range vec {
