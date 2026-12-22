@@ -31,6 +31,7 @@ VecDB is suitable for a variety of use cases, including recommendation systems, 
   * [server\_config.json](#server_configjson)
   * [cli\_config.json](#cli_configjson)
   * [Editing Configuration](#editing-configuration)
+* [How Data Is Stored](#how-data-is-stored)
 * [Example Usage (via CLI)](#example-usage-via-cli)
 
   * [PING](#1-ping)
@@ -178,6 +179,24 @@ To modify configuration settings:
 2. Make the necessary changes.
 3. Save the file.
 4. Restart the server or CLI (if needed) to apply changes.
+
+## How Data Is Stored
+
+Each table has its own folder under `data_dir`:
+
+```
+data_dir/tables/<table>/wal        every change since the last snapshot
+data_dir/tables/<table>/snapshot   the whole table, rewritten when the log grows past 64 MB
+```
+
+* A write is synced to disk before it is confirmed, so confirmed writes survive a crash.
+* An interrupted last write is removed at the next start, and its bytes are saved to `wal.cut`.
+* If a table's files are damaged, that table is unavailable until they are repaired or moved. Other tables keep working.
+* Only one server can use a `data_dir` at a time.
+* To back up, stop the server and copy the whole `data_dir`.
+
+**Upgrading from JSON files:** a `<table>.json` in `data_dir` is imported at the next start. The file is kept but no longer used. If you later delete the table's folder, delete or move its JSON file too, or it will be imported again.
+
 ## Example Usage (via CLI)
 
 Below are common VecDB commands that can be used in the CLI to interact with the vector database:

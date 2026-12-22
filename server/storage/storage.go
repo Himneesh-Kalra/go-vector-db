@@ -1,7 +1,9 @@
+// Package storage keeps tables of vectors in memory and on disk. A write is
+// appended to its table's log and synced before it is confirmed. When a log grows
+// large, a snapshot of the table replaces it.
 package storage
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -23,22 +25,22 @@ var (
 	// ErrTableNameConflict is returned when a new table's name differs from an existing one only in case.
 	ErrTableNameConflict = errors.New("table name conflict")
 
-	// ErrTableDamaged is returned when a table's file could not be loaded.
-	ErrTableDamaged = errors.New("table file is damaged")
+	// ErrTableDamaged is returned when a table's files could not be loaded.
+	ErrTableDamaged = errors.New("table is damaged")
 
 	DataDir string
 
-	mu    sync.RWMutex
-	Store = make(map[string]map[string]models.Vector)
+	mu     sync.RWMutex // guards tables and damaged, not the tables themselves
+	tables = make(map[string]*table)
 
-	// damaged holds tables whose files failed to load. Writing to one would
-	// replace the file and lose whatever it still contains.
+	// damaged holds tables whose files failed to load. They are left untouched,
+	// so that whatever they still contain is not lost.
 	damaged = make(map[string]error)
 
 	tableNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 )
 
-// ValidateTableName checks that table is safe to use as a filename stem under DataDir.
+// ValidateTableName checks that table is safe to use as a directory name under DataDir.
 func ValidateTableName(table string) error {
 	if !tableNamePattern.MatchString(table) {
 		return fmt.Errorf("%w: %q (must match %s)", ErrInvalidTableName, table, tableNamePattern.String())
@@ -46,42 +48,130 @@ func ValidateTableName(table string) error {
 	return nil
 }
 
-// checkNewTableLocked reports whether table may be created. The caller holds mu.
-func checkNewTableLocked(table string) error {
-	for name, err := range damaged {
-		if strings.EqualFold(name, table) {
-			return fmt.Errorf("%w: %q could not be loaded, fix or move its file and restart: %v", ErrTableDamaged, name, err)
+func lookup(name string) *table {
+	mu.RLock()
+	defer mu.RUnlock()
+	return tables[name]
+}
+
+// checkNewTableLocked reports whether a table may be created. The caller holds mu.
+func checkNewTableLocked(name string) error {
+	for other, err := range damaged {
+		if strings.EqualFold(other, name) {
+			return fmt.Errorf("%w: %q could not be loaded, fix or move its files and restart: %v", ErrTableDamaged, other, err)
 		}
 	}
-	// Table files must stay distinct on case-insensitive filesystems.
-	for name := range Store {
-		if name != table && strings.EqualFold(name, table) {
-			return fmt.Errorf("%w: %q differs from existing table %q only in case", ErrTableNameConflict, table, name)
+	// Table directories must stay distinct on case-insensitive filesystems.
+	for other := range tables {
+		if other != name && strings.EqualFold(other, name) {
+			return fmt.Errorf("%w: %q differs from existing table %q only in case", ErrTableNameConflict, name, other)
 		}
 	}
 	return nil
 }
 
-// cloneTable returns a shallow copy of a table map (slices copied to prevent caller aliasing).
-func cloneTable(src map[string]models.Vector) map[string]models.Vector {
-	dst := make(map[string]models.Vector, len(src))
-	for id, vec := range src {
-		valuesCopy := make([]float32, len(vec.Values))
-		copy(valuesCopy, vec.Values)
-		var metaCopy map[string]string
-		if vec.Meta != nil {
-			metaCopy = make(map[string]string, len(vec.Meta))
-			for k, v := range vec.Meta {
-				metaCopy[k] = v
-			}
-		}
-		dst[id] = models.Vector{
-			ID:     vec.ID,
-			Values: valuesCopy,
-			Meta:   metaCopy,
+// PutBatch stores vecs in one step: after an error or a crash either all of them
+// are stored or none are. It creates the table if needed. applied, if not nil, gets
+// the stored vectors while searches are held off, and must not modify them.
+func PutBatch(name string, vecs []models.Vector, applied func([]models.Vector)) error {
+	if err := ValidateTableName(name); err != nil {
+		return err
+	}
+	if len(vecs) == 0 {
+		return nil
+	}
+	if t := lookup(name); t != nil {
+		return t.put(vecs, applied)
+	}
+
+	// The first write to a table holds mu, so that nobody sees the table if it fails.
+	mu.Lock()
+	if t := tables[name]; t != nil {
+		mu.Unlock()
+		return t.put(vecs, applied)
+	}
+	defer mu.Unlock()
+	if err := checkNewTableLocked(name); err != nil {
+		return err
+	}
+	dir := tableDir(name)
+	if err := makeTableDir(dir); err != nil {
+		return fmt.Errorf("failed to create table %s: %w", name, err)
+	}
+	t, err := openTable(name, dir)
+	if err == nil {
+		if err = t.put(vecs, applied); err != nil {
+			t.log.close()
 		}
 	}
-	return dst
+	if err != nil {
+		return errors.Join(err, os.RemoveAll(dir))
+	}
+	tables[name] = t
+	return nil
+}
+
+func tableDir(name string) string { return filepath.Join(DataDir, tablesDirName, name) }
+
+// makeTableDir creates dir, which must not exist yet.
+func makeTableDir(dir string) error {
+	parent := filepath.Dir(dir)
+	if err := os.MkdirAll(parent, 0755); err != nil {
+		return err
+	}
+	if err := os.Mkdir(dir, 0755); err != nil {
+		return err
+	}
+	return errors.Join(syncDir(parent), syncDir(filepath.Dir(parent)))
+}
+
+// InsertVector stores one vector, creating its table if needed.
+func InsertVector(table string, vec models.Vector) error {
+	return PutBatch(table, []models.Vector{vec}, nil)
+}
+
+// Delete removes a vector and reports whether it existed. applied, if not nil, is
+// called after the removal while searches are held off.
+func Delete(name, id string, applied func()) (bool, error) {
+	if err := ValidateTableName(name); err != nil {
+		return false, err
+	}
+	t := lookup(name)
+	if t == nil {
+		return false, nil
+	}
+	return t.delete(id, applied)
+}
+
+// DeleteVector removes a vector and reports whether it existed.
+func DeleteVector(table, id string) (bool, error) {
+	return Delete(table, id, nil)
+}
+
+// View calls fn with a table's vectors and reports whether the table exists. The
+// map is only valid during the call. The vectors stay valid but are shared: fn
+// must not modify them.
+func View(name string, fn func(vectors map[string]models.Vector)) bool {
+	t := lookup(name)
+	if t == nil {
+		return false
+	}
+	t.dataMu.RLock()
+	defer t.dataMu.RUnlock()
+	fn(t.vectors)
+	return true
+}
+
+// GetTable returns a deep copy of a table.
+func GetTable(table string) (map[string]models.Vector, bool) {
+	var out map[string]models.Vector
+	ok := View(table, func(vectors map[string]models.Vector) {
+		out = make(map[string]models.Vector, len(vectors))
+		for id, vec := range vectors {
+			out[id] = cloneVector(vec)
+		}
+	})
+	return out, ok
 }
 
 // cloneVector returns a deep copy of a single vector.
@@ -95,116 +185,12 @@ func cloneVector(vec models.Vector) models.Vector {
 			metaCopy[k] = v
 		}
 	}
-	return models.Vector{
-		ID:     vec.ID,
-		Values: valuesCopy,
-		Meta:   metaCopy,
-	}
+	return models.Vector{ID: vec.ID, Values: valuesCopy, Meta: metaCopy}
 }
 
-func LoadAll() error {
+// ResetForTest forgets every table without touching the disk. Intended for tests.
+func ResetForTest() {
 	mu.Lock()
 	defer mu.Unlock()
-
-	if _, err := os.Stat(DataDir); os.IsNotExist(err) {
-		if err := os.MkdirAll(DataDir, 0755); err != nil {
-			return fmt.Errorf("failed to create data directory %s: %w", DataDir, err)
-		}
-		fmt.Println("Created missing data directory:", DataDir)
-	}
-
-	files, err := filepath.Glob(filepath.Join(DataDir, "*.json"))
-	if err != nil {
-		return err
-	}
-
-	loaded := make(map[string]map[string]models.Vector, len(files))
-	damaged = make(map[string]error)
-	for _, file := range files {
-		base := filepath.Base(file)
-		table := base[:len(base)-len(".json")]
-		if err := ValidateTableName(table); err != nil {
-			fmt.Println("Skipping invalid table file", file)
-			continue
-		}
-
-		data, err := os.ReadFile(file)
-		if err != nil {
-			fmt.Println("Failed to read file", file, err)
-			damaged[table] = err
-			continue
-		}
-
-		var vectors map[string]models.Vector
-		if err := json.Unmarshal(data, &vectors); err != nil {
-			fmt.Println("Failed to parse", file, err)
-			damaged[table] = err
-			continue
-		}
-		if vectors == nil {
-			vectors = make(map[string]models.Vector)
-		}
-		loaded[table] = vectors
-	}
-	Store = loaded
-	return nil
-}
-
-// SaveTable atomically writes a single table to disk. Caller must NOT hold mu.
-func SaveTable(table string) error {
-	if err := ValidateTableName(table); err != nil {
-		return err
-	}
-
-	mu.RLock()
-	tableData, ok := Store[table]
-	if !ok {
-		mu.RUnlock()
-		return fmt.Errorf("no such table: %s", table)
-	}
-	data, err := json.MarshalIndent(tableData, "", "  ")
-	mu.RUnlock()
-	if err != nil {
-		return err
-	}
-
-	return writeFileAtomic(filepath.Join(DataDir, table+".json"), data)
-}
-
-func writeFileAtomic(targetPath string, data []byte) error {
-	dir := filepath.Dir(targetPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return err
-	}
-
-	tmp, err := os.CreateTemp(dir, ".vecdb-tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	defer func() {
-		if tmpPath != "" {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpPath, 0644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		return err
-	}
-	tmpPath = ""
-	return nil
+	closeAllLocked()
 }

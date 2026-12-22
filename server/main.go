@@ -27,7 +27,7 @@ func main() {
 	fmt.Printf("****** Storage directory Configured :%v ******\n", storage.DataDir)
 
 	if err := storage.LoadAll(); err != nil {
-		log.Fatal("Failed to load data from storage:", err)
+		log.Fatal("Failed to load data from storage: ", err)
 	}
 	fmt.Println("****** Data Successfully loaded from disk ******")
 
