@@ -7,6 +7,7 @@ VecDB is a lightweight, high-performance vector database built with Go, designed
 VecDB offers:
 
 * Support for inserting, querying, and deleting vectors via both HTTP and CLI interfaces
+* An HTTP API made for RAG: search results with text and metadata, metadata filters, batch insert, and delete by document. See the [working example](examples/rag/README.md)
 * Configurable search algorithm (exact, HNSW or LSH)
 * Customizable data storage directories and server ports
 * Interactive CLI with TCP communication
@@ -42,6 +43,11 @@ VecDB is suitable for a variety of use cases, including recommendation systems, 
   * [EXIT](#6-exit)
 * [API Reference](#api-reference)
 
+  * [Insert](#insert)
+  * [Search](#search)
+  * [Delete](#delete)
+  * [Errors](#errors)
+
 # Setting Up VecDB
 
 This guide provides comprehensive instructions for setting up **VecDB** (Go Vector Database) on a Linux or WSL environment.
@@ -52,7 +58,7 @@ This guide provides comprehensive instructions for setting up **VecDB** (Go Vect
 
 Ensure your system meets the following requirements:
 
-* **Go v1.20 or later**
+* **Go v1.22.2 or later**
   Download and install from [golang.org/dl](https://golang.org/dl/)
 
 * **Linux Environment**
@@ -105,6 +111,8 @@ make
 make install
 ```
 
+`make install` keeps configuration files that already exist.
+
 Upon successful installation, the `vecdb` commands will be accessible globally from the terminal.
 
 ## Running VecDB Locally
@@ -145,7 +153,9 @@ This file contains configuration settings for the server. Example structure:
 
 ```json
 {
+  "http_host": "127.0.0.1",
   "server_port": 6924,
+  "max_body_mb": 64,
   "data_dir": "/var/lib/vecdb/data",
   "search_algorithm": "exact",
   "lsh_k": 6,
@@ -154,6 +164,8 @@ This file contains configuration settings for the server. Example structure:
 }
 ```
 
+* `http_host` is the address HTTP listens on. The default accepts connections from this machine only. **VecDB has no login yet**, so anyone who can reach the server can read and delete everything. Use `"0.0.0.0"` to accept other machines only on a network you trust, or put a proxy that checks logins in front.
+* `max_body_mb` is the largest HTTP request accepted.
 * `search_algorithm` can be set to:
   * `exact` (default): always returns the true nearest vectors. Search time grows with table size. `brute` means the same.
   * `hnsw`: approximate, for large tables or many simultaneous searches. Tables under 20,000 vectors are still searched exactly. The graph is built in the background after a start; until it is ready, searches are exact.
@@ -206,7 +218,7 @@ data_dir/tables/<table>/snapshot   the whole table, rewritten when the log grows
 * Only one server can use a `data_dir` at a time.
 * To back up, stop the server and copy the whole `data_dir`.
 
-**Upgrading from JSON files:** a `<table>.json` in `data_dir` is imported at the next start. The file is kept but no longer used. If you later delete the table's folder, delete or move its JSON file too, or it will be imported again.
+**Upgrading from JSON files:** a `<table>.json` in `data_dir` is imported at the next start. The file is kept but no longer used. Deleting the table through the API renames the file to `<table>.json.dropped`.
 
 ## Example Usage (via CLI)
 
@@ -260,6 +272,7 @@ GETK table1 5 '[0.23, -0.88, 0.67, -0.44]'
 
 * `3` and `5` specify the number of nearest vectors to return.
 * The third argument is the query vector.
+* Each result shows its `id`, `score` and `meta`. To get the vectors too, use the HTTP API.
 
 ---
 
@@ -307,11 +320,54 @@ Each command is executed directly in the interactive `vecdb-cli` environment, an
 
 ## API Reference
 
-For users preferring to interact with VecDB through HTTP, a Postman documentation collection is available. This includes endpoints for insertion, retrieval, deletion, and vector search operations over HTTP.
+Requests and replies are JSON, and requests need the header `Content-Type: application/json`. Unknown fields are refused, so that a typing mistake cannot silently change what a request means.
 
-Access the full API collection here:
+| Request | What it does |
+| --- | --- |
+| `POST /insert/:table` | Stores one vector |
+| `POST /insert/:table/batch` | Stores many vectors, all or none |
+| `POST /search/:table` | Finds the most similar vectors |
+| `POST /delete/:table` | Deletes many vectors, all or none |
+| `DELETE /delete/:table/:id` | Deletes one vector |
+| `GET /vectors/:table` | Returns a whole table |
+| `GET /tables` | Lists the tables |
+| `DELETE /tables/:table` | Deletes a table and its files |
 
-**[VecDB API Postman Collection](https://documenter.getpostman.com/view/34567322/2sB2qgcxwR)**
+### Insert
 
+```bash
+curl -H 'Content-Type: application/json' http://127.0.0.1:6924/insert/docs/batch -d '{"vectors": [
+  {"id": "handbook#1", "values": [0.1, 0.9], "meta": {"source": "handbook.pdf", "text": "Refunds take 5 days."}},
+  {"id": "handbook#2", "values": [0.8, 0.2], "meta": {"source": "handbook.pdf", "text": "We are open on Sundays."}}
+]}'
+# {"inserted":2}
+```
 
+* A table is created by its first insert. All its vectors must have the same size.
+* An existing ID is replaced. `meta` is optional, and its values must be strings.
+* One request is much faster than many: every request waits once for the disk.
 
+### Search
+
+```bash
+curl -H 'Content-Type: application/json' http://127.0.0.1:6924/search/docs \
+  -d '{"query": [0.2, 0.8], "k": 1, "filter": {"source": "handbook.pdf"}}'
+# [{"id":"handbook#1","score":0.991...,"meta":{"source":"handbook.pdf","text":"Refunds take 5 days."}}]
+```
+
+* `score` is the cosine similarity: 1 means the same direction, 0 unrelated.
+* `filter` is optional. A result must have every key with exactly that value. Filtered searches are always exact.
+* `k` is at most 1,000. Add `"include_values": true` to get the vectors as well.
+
+### Delete
+
+```bash
+curl -H 'Content-Type: application/json' http://127.0.0.1:6924/delete/docs -d '{"filter": {"source": "handbook.pdf"}}'
+# {"deleted":2}
+```
+
+Give either `filter` or `ids` (`{"ids": ["handbook#1"]}`). To update a document, delete it by its source and insert its new chunks.
+
+### Errors
+
+Every error is `{"error": "..."}` with one of these codes: `400` the request is wrong, `404` no such table or vector, `409` the table name differs from another only in case, `413` too large, `415` not JSON, `500` a problem on the server, with details in its log.

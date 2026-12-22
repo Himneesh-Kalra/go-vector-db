@@ -1,5 +1,7 @@
 {
+    "http_host":"127.0.0.1",
     "server_port":6924,
+    "max_body_mb":64,
     "data_dir":"/var/lib/vecdb/data",
     "search_algorithm":"exact", 
     "lsh_k":6,

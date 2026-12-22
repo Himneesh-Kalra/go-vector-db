@@ -102,16 +102,18 @@ func (s *HNSWSearch) Waiting(name string) int {
 	return n
 }
 
-// Load prepares a table ahead of its first search.
-func (s *HNSWSearch) Load(name string, vectors map[string]models.Vector) {
+// Load prepares a table ahead of its first search. See Loader.
+func (s *HNSWSearch) Load(name string, vectors map[string]models.Vector) bool {
 	t := s.table(name)
 	t.mu.Lock()
-	if t.block == nil {
+	load := t.block == nil
+	if load {
 		t.block = loadBlock(vectors)
 		s.adjustLocked(t)
 	}
 	t.mu.Unlock()
 	s.notify(t)
+	return load
 }
 
 func (s *HNSWSearch) TopK(query []float32, k int, tableName string, table map[string]models.Vector) []Result {
@@ -142,6 +144,27 @@ func (s *HNSWSearch) TopK(query []float32, k int, tableName string, table map[st
 		}
 	}
 	return t.block.results(t.block.search(unit, k), table)
+}
+
+// TopKAmong compares the query with every vector in ids, so it never misses any.
+func (s *HNSWSearch) TopKAmong(query []float32, k int, tableName string, table map[string]models.Vector, ids []string) []Result {
+	if k <= 0 || len(query) == 0 || len(ids) == 0 {
+		return []Result{}
+	}
+	t := s.table(tableName)
+	t.mu.RLock()
+	if t.block == nil {
+		t.mu.RUnlock()
+		s.Load(tableName, table)
+		t.mu.RLock()
+	}
+	defer t.mu.RUnlock()
+	if t.block == nil || t.block.dim != len(query) {
+		return BruteSearch{}.TopKAmong(query, k, tableName, table, ids)
+	}
+	unit := make([]float32, len(query))
+	unitInto(unit, query)
+	return t.block.results(t.block.searchAmong(unit, k, ids), table)
 }
 
 func (s *HNSWSearch) Upsert(tableName string, vec models.Vector) {

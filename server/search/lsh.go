@@ -283,11 +283,11 @@ func (l *LSHSearch) queryCandidatesLocked(idx *lshTableIndex, normQuery []float3
 }
 
 func normalizeVector(vec []float32) []float32 {
-	var normSq float32
+	var normSq float64
 	for _, v := range vec {
-		normSq += v * v
+		normSq += float64(v) * float64(v)
 	}
-	norm := float32(math.Sqrt(float64(normSq)))
+	norm := math.Sqrt(normSq)
 	if norm < 1e-6 {
 		out := make([]float32, len(vec))
 		copy(out, vec)
@@ -295,7 +295,7 @@ func normalizeVector(vec []float32) []float32 {
 	}
 	normalized := make([]float32, len(vec))
 	for i, v := range vec {
-		normalized[i] = v / norm
+		normalized[i] = float32(float64(v) / norm)
 	}
 	return normalized
 }

@@ -3,7 +3,12 @@ package main
 import (
 	"fmt"
 	"log"
-	"sync"
+	"net"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
 
 	"github.com/Himneesh-Kalra/go-vector-db/server/api"
 	"github.com/Himneesh-Kalra/go-vector-db/server/config"
@@ -13,10 +18,10 @@ import (
 	"github.com/Himneesh-Kalra/go-vector-db/server/storage"
 )
 
+// stopTimeout is how long open requests may take to finish once told to stop.
+const stopTimeout = 10 * time.Second
+
 func main() {
-
-	var wg sync.WaitGroup
-
 	//load via viper
 	if err := config.LoadConfig(); err != nil {
 		log.Fatalf("Config error: %v", err)
@@ -48,24 +53,25 @@ func main() {
 	default:
 		log.Fatalf("Unknown algorithm: %s", config.AppConfig.SearchAlgorithm)
 	}
-	addr := fmt.Sprintf(":%d", config.AppConfig.ServerPort)
-	tcpAddr := config.AppConfig.TCPAddr
+	go tcp.StartTCPServer(config.AppConfig.TCPAddr)
 
-	wg.Add(1)
+	app := api.SetupRoutes()
+	addr := net.JoinHostPort(config.AppConfig.HTTPHost, strconv.Itoa(config.AppConfig.ServerPort))
+	stopped := make(chan struct{})
 	go func() {
-		defer wg.Done()
-		log.Println("Starting TCP listener on: ", tcpAddr)
-		tcp.StartTCPServer(tcpAddr)
+		defer close(stopped)
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+		log.Printf("Received %v, finishing open requests", <-signals)
+		if err := app.ShutdownWithTimeout(stopTimeout); err != nil {
+			log.Printf("Some requests were cut off: %v", err)
+		}
 	}()
 
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		app := api.SetupRoutes()
-		log.Printf("****** Listening on %s ******", addr)
-		log.Fatal(app.Listen(addr))
-	}()
-
-	wg.Wait()
-
+	log.Printf("****** Listening on %s ******", addr)
+	if err := app.Listen(addr); err != nil {
+		log.Fatal(err)
+	}
+	<-stopped
+	log.Println("Stopped")
 }

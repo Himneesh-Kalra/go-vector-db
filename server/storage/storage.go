@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 
@@ -24,6 +25,9 @@ var (
 
 	// ErrTableNameConflict is returned when a new table's name differs from an existing one only in case.
 	ErrTableNameConflict = errors.New("table name conflict")
+
+	// ErrTableNotFound is returned when a table does not exist.
+	ErrTableNotFound = errors.New("table not found")
 
 	// ErrTableDamaged is returned when a table's files could not be loaded.
 	ErrTableDamaged = errors.New("table is damaged")
@@ -48,6 +52,24 @@ func ValidateTableName(table string) error {
 	return nil
 }
 
+func notFound(name string) error { return fmt.Errorf("%w: %q", ErrTableNotFound, name) }
+
+// find returns a table, or an error that says why it cannot be used.
+func find(name string) (*table, error) {
+	if err := ValidateTableName(name); err != nil {
+		return nil, err
+	}
+	mu.RLock()
+	defer mu.RUnlock()
+	if t := tables[name]; t != nil {
+		return t, nil
+	}
+	if err := damaged[name]; err != nil {
+		return nil, fmt.Errorf("%w: %q could not be loaded: %v", ErrTableDamaged, name, err)
+	}
+	return nil, notFound(name)
+}
+
 func lookup(name string) *table {
 	mu.RLock()
 	defer mu.RUnlock()
@@ -70,16 +92,28 @@ func checkNewTableLocked(name string) error {
 	return nil
 }
 
+// PutFunc gets a table's vectors and those just stored in it. It must not modify them.
+type PutFunc func(vectors map[string]models.Vector, stored []models.Vector)
+
 // PutBatch stores vecs in one step: after an error or a crash either all of them
-// are stored or none are. It creates the table if needed. applied, if not nil, gets
-// the stored vectors while searches are held off, and must not modify them.
-func PutBatch(name string, vecs []models.Vector, applied func([]models.Vector)) error {
+// are stored or none are. It creates the table if needed. applied, if not nil, is
+// called once they are stored, while searches are held off.
+func PutBatch(name string, vecs []models.Vector, applied PutFunc) error {
 	if err := ValidateTableName(name); err != nil {
 		return err
 	}
 	if len(vecs) == 0 {
 		return nil
 	}
+	for {
+		// A table dropped while this waited for it is no longer there to be found.
+		if err := putBatch(name, vecs, applied); err != errDropped {
+			return err
+		}
+	}
+}
+
+func putBatch(name string, vecs []models.Vector, applied PutFunc) error {
 	if t := lookup(name); t != nil {
 		return t.put(vecs, applied)
 	}
@@ -130,48 +164,133 @@ func InsertVector(table string, vec models.Vector) error {
 	return PutBatch(table, []models.Vector{vec}, nil)
 }
 
-// Delete removes a vector and reports whether it existed. applied, if not nil, is
-// called after the removal while searches are held off.
-func Delete(name, id string, applied func()) (bool, error) {
-	if err := ValidateTableName(name); err != nil {
-		return false, err
+// DeleteIDs removes the vectors with the given IDs in one step and returns how many
+// existed. applied, if not nil, gets their IDs while searches are held off.
+func DeleteIDs(name string, ids []string, applied func(ids []string)) (int, error) {
+	t, err := find(name)
+	if err != nil {
+		return 0, err
 	}
-	t := lookup(name)
-	if t == nil {
-		return false, nil
+	return deleteFrom(t, func() []string { return ids }, applied)
+}
+
+// DeleteWhere is DeleteIDs for every vector whose metadata matches filter, which
+// must not be empty.
+func DeleteWhere(name string, filter map[string]string, applied func(ids []string)) (int, error) {
+	if len(filter) == 0 {
+		return 0, ErrEmptyFilter
 	}
-	return t.delete(id, applied)
+	t, err := find(name)
+	if err != nil {
+		return 0, err
+	}
+	return deleteFrom(t, func() []string { return t.match(filter) }, applied)
+}
+
+func deleteFrom(t *table, pick func() []string, applied func([]string)) (int, error) {
+	n, err := t.delete(pick, applied)
+	if err == errDropped {
+		return 0, notFound(t.name)
+	}
+	return n, err
 }
 
 // DeleteVector removes a vector and reports whether it existed.
 func DeleteVector(table, id string) (bool, error) {
-	return Delete(table, id, nil)
+	n, err := DeleteIDs(table, []string{id}, nil)
+	if errors.Is(err, ErrTableNotFound) {
+		return false, nil
+	}
+	return n > 0, err
+}
+
+// view calls fn while t cannot change.
+func (t *table) view(fn func() error) error {
+	t.dataMu.RLock()
+	defer t.dataMu.RUnlock()
+	if t.dropped {
+		return notFound(t.name)
+	}
+	return fn()
 }
 
 // View calls fn with a table's vectors and reports whether the table exists. The
 // map is only valid during the call. The vectors stay valid but are shared: fn
 // must not modify them.
 func View(name string, fn func(vectors map[string]models.Vector)) bool {
-	t := lookup(name)
-	if t == nil {
-		return false
-	}
-	t.dataMu.RLock()
-	defer t.dataMu.RUnlock()
-	fn(t.vectors)
-	return true
+	return ViewMatching(name, nil, func(vectors map[string]models.Vector, _ []string) { fn(vectors) }) == nil
 }
 
-// GetTable returns a deep copy of a table.
-func GetTable(table string) (map[string]models.Vector, bool) {
+// ViewMatching is View with the IDs of the vectors whose metadata matches filter.
+// With an empty filter it passes no IDs.
+func ViewMatching(name string, filter map[string]string, fn func(vectors map[string]models.Vector, ids []string)) error {
+	t, err := find(name)
+	if err != nil {
+		return err
+	}
+	return t.view(func() error {
+		var ids []string
+		if len(filter) > 0 {
+			ids = t.match(filter)
+		}
+		fn(t.vectors, ids)
+		return nil
+	})
+}
+
+// CheckQuerySize reports an error if a table has vectors, but none of this size.
+func CheckQuerySize(name string, size int) error {
+	t, err := find(name)
+	if err != nil {
+		return err
+	}
+	return t.view(func() error {
+		if dim := t.dim(nil); dim != 0 && t.dims[size] == 0 {
+			return fmt.Errorf("%w: query has size %d, table %q holds vectors of size %d", ErrDimensionMismatch, size, name, dim)
+		}
+		return nil
+	})
+}
+
+// TableInfo describes a table.
+type TableInfo struct {
+	Name      string `json:"name"`
+	Vectors   int    `json:"vectors"`
+	Dimension int    `json:"dimension"` // 0 if the table is empty
+}
+
+// Tables describes every loaded table, in order of name.
+func Tables() []TableInfo {
+	names := TableNames()
+	sort.Strings(names)
+	infos := make([]TableInfo, 0, len(names))
+	for _, name := range names {
+		if t := lookup(name); t != nil {
+			t.view(func() error {
+				infos = append(infos, TableInfo{Name: name, Vectors: len(t.vectors), Dimension: t.dim(nil)})
+				return nil
+			})
+		}
+	}
+	return infos
+}
+
+// CopyTable returns a deep copy of a table.
+func CopyTable(name string) (map[string]models.Vector, error) {
 	var out map[string]models.Vector
-	ok := View(table, func(vectors map[string]models.Vector) {
+	err := ViewMatching(name, nil, func(vectors map[string]models.Vector, _ []string) {
 		out = make(map[string]models.Vector, len(vectors))
 		for id, vec := range vectors {
 			out[id] = cloneVector(vec)
 		}
 	})
-	return out, ok
+	return out, err
+}
+
+// GetTable is CopyTable for callers that only care whether there is a table.
+func GetTable(name string) (map[string]models.Vector, bool) {
+	out, err := CopyTable(name)
+	return out, err == nil
 }
 
 // cloneVector returns a deep copy of a single vector.

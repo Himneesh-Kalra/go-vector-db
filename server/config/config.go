@@ -7,7 +7,9 @@ import (
 )
 
 type Config struct {
+	HTTPHost        string `mapstructure:"http_host"` // the address HTTP listens on
 	ServerPort      int    `mapstructure:"server_port"`
+	MaxBodyMB       int    `mapstructure:"max_body_mb"` // the largest HTTP request accepted
 	DataDir         string `mapstructure:"data_dir"`
 	SearchAlgorithm string `mapstructure:"search_algorithm"`
 	LSHK            int    `mapstructure:"lsh_k"`
@@ -27,7 +29,9 @@ func LoadConfig() error {
 	viper.SetConfigType("json")
 
 	//defaults
+	viper.SetDefault("http_host", "127.0.0.1") // there is no login, so only this machine
 	viper.SetDefault("server_port", 6924)
+	viper.SetDefault("max_body_mb", 64)
 	viper.SetDefault("data_dir", "data")
 	viper.SetDefault("search_algorithm", "exact")
 	viper.SetDefault("lsh_k", 10)

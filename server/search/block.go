@@ -106,20 +106,37 @@ func (b *vectorBlock) remove(id string) {
 // search returns the k live slots most similar to query, best first. query must
 // have the block's size and length 1.
 func (b *vectorBlock) search(query []float32, k int) []hit {
-	k = min(k, len(b.slots))
+	return bestOf(len(b.ids), min(k, len(b.slots)), func(best *topK, from, to int) {
+		for slot := from; slot < to; slot++ {
+			if !b.dead[slot] {
+				best.offer(slot, dot(query, b.row(slot)))
+			}
+		}
+	})
+}
+
+// searchAmong is search among the vectors with the given IDs, which must differ.
+func (b *vectorBlock) searchAmong(query []float32, k int, ids []string) []hit {
+	return bestOf(len(ids), min(k, len(ids)), func(best *topK, from, to int) {
+		for _, id := range ids[from:to] {
+			if slot, ok := b.slots[id]; ok {
+				best.offer(slot, dot(query, b.row(slot)))
+			}
+		}
+	})
+}
+
+// bestOf splits the range from 0 to n between the processors, calls scan for each
+// part, and returns the k best of the hits it offers, best first.
+func bestOf(n, k int, scan func(best *topK, from, to int)) []hit {
 	if k <= 0 {
 		return nil
 	}
-	n := len(b.ids)
 	workers := max(1, min(runtime.GOMAXPROCS(0), n/minPerWorker))
 	parts := make([]topK, workers)
-	scan := func(w int) {
+	run := func(w int) {
 		part := topK{k: k, hits: make([]hit, 0, min(k, n/workers+1))}
-		for slot, end := w*n/workers, (w+1)*n/workers; slot < end; slot++ {
-			if !b.dead[slot] {
-				part.offer(slot, dot(query, b.row(slot)))
-			}
-		}
+		scan(&part, w*n/workers, (w+1)*n/workers)
 		parts[w] = part
 	}
 	var wg sync.WaitGroup
@@ -127,10 +144,10 @@ func (b *vectorBlock) search(query []float32, k int) []hit {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			scan(w)
+			run(w)
 		}()
 	}
-	scan(0)
+	run(0)
 	wg.Wait()
 
 	var hits []hit

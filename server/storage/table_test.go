@@ -143,10 +143,10 @@ func TestFailedWriteChangesNothing(t *testing.T) {
 	l := tables["t"].log
 	l.f = &faultyFile{logFile: l.f, failWrite: true}
 	applied := false
-	if err := PutBatch("t", []models.Vector{vec("b", 1)}, func([]models.Vector) { applied = true }); err == nil {
+	if err := PutBatch("t", []models.Vector{vec("b", 1)}, func(_ map[string]models.Vector, _ []models.Vector) { applied = true }); err == nil {
 		t.Fatal("insert succeeded")
 	}
-	if _, err := Delete("t", "a", func() { applied = true }); err == nil {
+	if _, err := DeleteIDs("t", []string{"a"}, func([]string) { applied = true }); err == nil {
 		t.Fatal("delete succeeded")
 	}
 	if got := contents(t, "t"); applied || len(got) != 1 {

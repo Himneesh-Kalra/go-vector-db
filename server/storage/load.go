@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -65,7 +66,8 @@ func lockDir(dir string) (*os.File, error) {
 	return f, nil
 }
 
-// removeLeftovers deletes imports and snapshots that a crash interrupted.
+// removeLeftovers deletes imports and snapshots that a crash interrupted, and
+// finishes interrupted drops.
 func removeLeftovers(tablesDir string) error {
 	imports, err := filepath.Glob(filepath.Join(tablesDir, "*"+importingSuffix))
 	if err != nil {
@@ -75,7 +77,11 @@ func removeLeftovers(tablesDir string) error {
 	if err != nil {
 		return err
 	}
-	for _, path := range append(imports, snapshots...) {
+	drops, err := filepath.Glob(filepath.Join(tablesDir, "*"+droppingSuffix))
+	if err != nil {
+		return err
+	}
+	for _, path := range slices.Concat(imports, snapshots, drops) {
 		if err := os.RemoveAll(path); err != nil {
 			return err
 		}

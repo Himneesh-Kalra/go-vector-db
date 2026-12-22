@@ -40,25 +40,25 @@ install: build
 	@echo "📁 Ensuring config directory exists at $(ETC_DIR)..."
 	sudo mkdir -p $(ETC_DIR)
 
-	@echo "📄 Copying server_config.json to $(ETC_DIR)..."
-	sudo cp $(SERVER_CONFIG) $(ETC_DIR)/server_config.json
-
-	@echo "📄 Copying cli_config.json to $(ETC_DIR)..."
-	sudo cp $(CLI_CONFIG) $(ETC_DIR)/cli_config.json
+	@echo "📄 Adding config files that do not exist yet (yours are kept)..."
+	test -f $(ETC_DIR)/server_config.json || sudo cp $(SERVER_CONFIG) $(ETC_DIR)/server_config.json
+	test -f $(ETC_DIR)/cli_config.json || sudo cp $(CLI_CONFIG) $(ETC_DIR)/cli_config.json
 
 	@echo "✅ Installation complete! You can now use vecdb and vecdb-cli globally."
 
 # Run tests
 test:
-	go test -v ./...
+	cd $(SERVER_DIR) && go test ./...
+	cd $(CLI_DIR) && go test ./...
 
 # Run benchmarks
 bench:
-	go test -bench=. -benchmem ./...
+	cd $(SERVER_DIR) && go test -run='^$$' -bench=. -benchmem ./...
 
 # Format all code
 fmt:
-	go fmt ./...
+	cd $(SERVER_DIR) && go fmt ./...
+	cd $(CLI_DIR) && go fmt ./...
 
 # Tidy dependencies
 tidy:

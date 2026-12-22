@@ -176,7 +176,7 @@ func printHelp() {
 Available Commands:
   INSERT <table> <json>      Insert a vector into a table
   GETALL <table>             Get all vectors from a table
-  GETK <table> <k> <json>    Search for TopK similar vectors
+  GETK <table> <k> <json>    Search for TopK similar vectors (shows id, score and meta)
   DELETE <table> <id>        Delete a vector from a table
   PING                       Test server connectivity
   CLEAR                      Clear the screen

@@ -29,20 +29,25 @@ type table struct {
 	dir  string
 
 	// writeMu orders writers and is held while they wait for the disk. It guards
-	// everything below. A writer also takes dataMu to change vectors, so readers
-	// need only dataMu and never wait for the disk.
+	// everything below. A writer also takes dataMu to change what follows it, so
+	// readers need only dataMu and never wait for the disk.
 	writeMu      sync.Mutex
 	log          *walLog
-	dims         map[int]int // how many vectors there are of each size
-	nextSnapshot int64       // log size at which to write the next snapshot
+	nextSnapshot int64 // log size at which to write the next snapshot
 
 	dataMu  sync.RWMutex
 	vectors map[string]models.Vector // a stored vector is replaced, never modified
+	dims    map[int]int              // how many vectors there are of each size
+	meta    metaIndex
+	dropped bool // the table is gone, and its name may belong to another
 }
+
+// errDropped tells a writer that the table was dropped while it waited.
+var errDropped = errors.New("table was dropped")
 
 // openTable loads the table in dir, creating its log if there is none.
 func openTable(name, dir string) (*table, error) {
-	t := &table{name: name, dir: dir, dims: make(map[int]int), vectors: make(map[string]models.Vector)}
+	t := &table{name: name, dir: dir, dims: make(map[int]int), meta: make(metaIndex), vectors: make(map[string]models.Vector)}
 	apply := func(o op) { o.applyTo(t.vectors) }
 
 	size, err := readSnapshot(filepath.Join(dir, snapshotName), apply)
@@ -58,14 +63,18 @@ func openTable(name, dir string) (*table, error) {
 	}
 	for _, vec := range t.vectors {
 		t.dims[len(vec.Values)]++
+		t.meta.add(vec)
 	}
 	t.nextSnapshot = max(snapshotMin, size)
 	return t, nil
 }
 
-func (t *table) put(vecs []models.Vector, applied func([]models.Vector)) error {
+func (t *table) put(vecs []models.Vector, applied PutFunc) error {
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
+	if t.dropped {
+		return errDropped
+	}
 
 	if err := t.checkDims(vecs); err != nil {
 		return err
@@ -80,12 +89,13 @@ func (t *table) put(vecs []models.Vector, applied func([]models.Vector)) error {
 
 	t.dataMu.Lock()
 	for _, vec := range stored {
-		t.forgetDim(vec.ID)
+		t.forget(vec.ID)
 		t.dims[len(vec.Values)]++
+		t.meta.add(vec)
 		t.vectors[vec.ID] = vec
 	}
 	if applied != nil {
-		applied(stored)
+		applied(t.vectors, stored)
 	}
 	t.dataMu.Unlock()
 
@@ -93,43 +103,73 @@ func (t *table) put(vecs []models.Vector, applied func([]models.Vector)) error {
 	return nil
 }
 
-func (t *table) delete(id string, applied func()) (bool, error) {
+// delete removes the vectors whose IDs pick returns in one step, and returns how
+// many existed. pick is called when no writer can change the table.
+func (t *table) delete(pick func() []string, applied func(ids []string)) (int, error) {
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
-
-	if _, ok := t.vectors[id]; !ok {
-		return false, nil
+	if t.dropped {
+		return 0, errDropped
 	}
-	if err := t.log.append(encodeDelete([]string{id})); err != nil {
-		return false, fmt.Errorf("failed to save table %s after delete: %w", t.name, err)
+
+	var ids []string
+	seen := make(map[string]bool)
+	for _, id := range pick() {
+		if _, ok := t.vectors[id]; ok && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	if err := t.log.append(encodeDelete(ids)); err != nil {
+		return 0, fmt.Errorf("failed to save table %s after delete: %w", t.name, err)
 	}
 
 	t.dataMu.Lock()
-	t.forgetDim(id)
-	delete(t.vectors, id)
+	for _, id := range ids {
+		t.forget(id)
+		delete(t.vectors, id)
+	}
 	if applied != nil {
-		applied()
+		applied(ids)
 	}
 	t.dataMu.Unlock()
 
 	t.snapshotIfDue()
-	return true, nil
+	return len(ids), nil
 }
 
-func (t *table) forgetDim(id string) {
+// forget takes the vector id, if there is one, out of the counts and the index.
+func (t *table) forget(id string) {
 	old, ok := t.vectors[id]
 	if !ok {
 		return
 	}
+	t.meta.remove(old)
 	n := len(old.Values)
 	if t.dims[n]--; t.dims[n] == 0 {
 		delete(t.dims, n)
 	}
 }
 
+// dim returns the table's vector size, or 0 if it has none yet. An imported table
+// can hold several sizes; the most common one is then the table's, or the smaller
+// of two equally common. replaced holds how many vectors of each size to leave out.
+func (t *table) dim(replaced map[int]int) int {
+	dim, most := 0, 0
+	for n, count := range t.dims {
+		count -= replaced[n]
+		if n != 0 && count > 0 && (count > most || (count == most && n < dim)) {
+			dim, most = n, count
+		}
+	}
+	return dim
+}
+
 // checkDims rejects vecs unless they all have the table's size. The vectors they
-// replace do not count towards it. An imported table can hold several sizes; the
-// most common one is then the table's, or the smaller of two equally common.
+// replace do not count towards it.
 func (t *table) checkDims(vecs []models.Vector) error {
 	replaced := make(map[int]int)
 	seen := make(map[string]bool, len(vecs))
@@ -139,19 +179,13 @@ func (t *table) checkDims(vecs []models.Vector) error {
 		}
 		seen[vec.ID] = true
 	}
-	dim, most := 0, 0
-	for n, count := range t.dims {
-		count -= replaced[n]
-		if n != 0 && count > 0 && (count > most || (count == most && n < dim)) {
-			dim, most = n, count
-		}
-	}
+	dim := t.dim(replaced)
 	for _, vec := range vecs {
 		if dim == 0 {
 			dim = len(vec.Values)
 		}
 		if len(vec.Values) != dim {
-			return fmt.Errorf("%w: table %q holds vectors of size %d, got %d", ErrDimensionMismatch, t.name, dim, len(vec.Values))
+			return fmt.Errorf("%w: vector %q has size %d, table %q takes size %d", ErrDimensionMismatch, vec.ID, len(vec.Values), t.name, dim)
 		}
 	}
 	return nil

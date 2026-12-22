@@ -2,6 +2,7 @@ package tcp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -12,6 +13,22 @@ import (
 	"github.com/Himneesh-Kalra/go-vector-db/server/storage"
 )
 
+// replyError sends errs as one line, which is what the CLI expects of an error.
+func replyError(conn net.Conn, errs ...error) {
+	text := strings.ReplaceAll(errors.Join(errs...).Error(), "\n", "; ")
+	fmt.Fprintf(conn, "Error: %s\n", text)
+}
+
+// indented returns v as JSON on several lines, with <, > and & left readable.
+func indented(v any) (string, error) {
+	var out strings.Builder
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	err := enc.Encode(v)
+	return strings.TrimSuffix(out.String(), "\n"), err
+}
+
 // CLI GETALL Vectors
 func GetAllHandler(conn net.Conn, args []string) {
 	if len(args) != 2 {
@@ -20,22 +37,22 @@ func GetAllHandler(conn net.Conn, args []string) {
 	}
 	tableName := strings.TrimSpace(args[1])
 	if err := storage.ValidateTableName(tableName); err != nil {
-		fmt.Fprintf(conn, "Error: %v\n", err)
+		replyError(conn, err)
 		return
 	}
-	data, ok := storage.GetTable(tableName)
-	if !ok {
-		fmt.Fprintln(conn, "Table does not exist")
+	data, err := storage.CopyTable(tableName)
+	if err != nil {
+		replyError(conn, err)
 		return
 	}
 
-	jsonData, err := json.MarshalIndent(data, "", "  ")
+	jsonData, err := indented(data)
 	if err != nil {
 		fmt.Fprintln(conn, "Failed to serialize data")
 		return
 	}
 
-	fmt.Fprintf(conn, "Data from %s:\n%s\n", tableName, string(jsonData))
+	fmt.Fprintf(conn, "Data from %s:\n%s\n", tableName, jsonData)
 }
 
 // CLI Insert Vector
@@ -53,7 +70,7 @@ func InsertHandler(conn net.Conn, args []string) {
 	}
 	tableName := rawCommand[:spaceIndex]
 	if err := storage.ValidateTableName(tableName); err != nil {
-		fmt.Fprintf(conn, "Error: %v\n", err)
+		replyError(conn, err)
 		return
 	}
 	payload := strings.TrimSpace(rawCommand[spaceIndex+1:])
@@ -67,13 +84,8 @@ func InsertHandler(conn net.Conn, args []string) {
 		fmt.Fprintln(conn, "Invalid JSON format")
 		return
 	}
-	if vector.ID == "" || len(vector.Values) == 0 {
-		fmt.Fprintln(conn, "Error: vector id and values are required")
-		return
-	}
-
 	if err := db.InsertVector(tableName, vector); err != nil {
-		fmt.Fprintf(conn, "Error inserting vector: %v\n", err)
+		replyError(conn, err)
 		return
 	}
 	fmt.Fprintf(conn, "Vector inserted into table %s\n", tableName)
@@ -94,7 +106,7 @@ func GetKHandler(conn net.Conn, args []string) {
 	}
 	tableName := rawCommand[:firstSpaceIndex]
 	if err := storage.ValidateTableName(tableName); err != nil {
-		fmt.Fprintf(conn, "Error: %v\n", err)
+		replyError(conn, err)
 		return
 	}
 
@@ -123,13 +135,17 @@ func GetKHandler(conn net.Conn, args []string) {
 		return
 	}
 
-	results := db.SearchTopK(query, k, tableName)
-	jsonData, err := json.MarshalIndent(results, "", "  ")
+	results, err := db.Search(tableName, db.Query{Values: query, K: k})
+	if err != nil {
+		replyError(conn, err)
+		return
+	}
+	jsonData, err := indented(results)
 	if err != nil {
 		fmt.Fprintln(conn, "Failed to serialize data")
 		return
 	}
-	fmt.Fprintf(conn, "TOPK Results from Table: %s\n%s\n", tableName, string(jsonData))
+	fmt.Fprintf(conn, "TOPK Results from Table: %s\n%s\n", tableName, jsonData)
 }
 
 // CLI Delete Vector
@@ -148,14 +164,14 @@ func DeleteHandler(conn net.Conn, args []string) {
 
 	tableName := rawCommand[:spaceIndex]
 	if err := storage.ValidateTableName(tableName); err != nil {
-		fmt.Fprintf(conn, "Error: %v\n", err)
+		replyError(conn, err)
 		return
 	}
 	vectorID := strings.TrimSpace(rawCommand[spaceIndex+1:])
 
 	deleted, err := db.DeleteVector(tableName, vectorID)
 	if err != nil {
-		fmt.Fprintf(conn, "Error deleting vector: %v\n", err)
+		replyError(conn, err)
 		return
 	}
 	if !deleted {

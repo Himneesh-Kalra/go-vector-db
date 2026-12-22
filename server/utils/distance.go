@@ -11,15 +11,17 @@ func CosineSimilarity(a, b []float32) float32 {
 		fmt.Printf("Dimension mismatch. wrong query size. len(a): %d \t len(b): %d \n \n", len(a), len(b))
 		return 0
 	}
-	var dot, normA, normB float32
+	// The squares of large values do not fit in a float32.
+	var dot, normA, normB float64
 	for i := range a {
-		dot += a[i] * b[i]
-		normA += a[i] * a[i]
-		normB += b[i] * b[i]
+		x, y := float64(a[i]), float64(b[i])
+		dot += x * y
+		normA += x * x
+		normB += y * y
 	}
 
 	if normA == 0 || normB == 0 {
 		return 0
 	}
-	return dot / (float32(math.Sqrt(float64(normA))) * float32(math.Sqrt(float64(normB))))
+	return float32(dot / (math.Sqrt(normA) * math.Sqrt(normB)))
 }
