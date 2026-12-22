@@ -2,12 +2,12 @@
 
 # VecDB
 
-VecDB is a lightweight, high-performance vector database built with Go, designed for efficient similarity search over high-dimensional data. It offers exact nearest neighbor search, which compares a query with every vector using all processor cores, and approximate search with locality-sensitive hashing (LSH).
+VecDB is a lightweight, high-performance vector database built with Go, designed for efficient similarity search over high-dimensional data. It offers exact nearest neighbor search, which compares a query with every vector using all processor cores, and approximate search with an HNSW graph or with locality-sensitive hashing (LSH).
 
 VecDB offers:
 
 * Support for inserting, querying, and deleting vectors via both HTTP and CLI interfaces
-* Configurable search algorithm (exact or LSH)
+* Configurable search algorithm (exact, HNSW or LSH)
 * Customizable data storage directories and server ports
 * Interactive CLI with TCP communication
 
@@ -156,7 +156,16 @@ This file contains configuration settings for the server. Example structure:
 
 * `search_algorithm` can be set to:
   * `exact` (default): always returns the true nearest vectors. Search time grows with table size. `brute` means the same.
+  * `hnsw`: approximate, for large tables or many simultaneous searches. Tables under 20,000 vectors are still searched exactly. The graph is built in the background after a start; until it is ready, searches are exact.
   * `lsh`: approximate, using `lsh_k` and `lsh_l`. It can miss many of the nearest vectors.
+
+HNSW can be tuned with these optional keys. Raising one improves accuracy at the cost named.
+
+| Key | Default | Meaning | Cost |
+| --- | --- | --- | --- |
+| `hnsw_m` | 16 | Links per vector | Memory |
+| `hnsw_ef_construction` | 200 | Candidates considered while inserting | Build time |
+| `hnsw_ef_search` | 64 | Candidates considered while searching | Search time |
 
 ### cli\_config.json
 

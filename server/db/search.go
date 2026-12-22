@@ -24,18 +24,33 @@ func UseLSH(dim int) {
 	Searcher = LSH
 }
 
-// UseExact switches to exact search and loads every stored table into it, so that
-// no search has to wait for that.
-func UseExact() {
-	exact := search.NewExactSearch()
+// UseExact switches to exact search.
+func UseExact() { useLoaded(search.NewExactSearch()) }
+
+// UseHNSW switches to HNSW search. Graphs of large tables are built in the
+// background; until one is ready, its table is searched exactly.
+func UseHNSW() {
+	useLoaded(search.NewHNSWSearch(search.HNSWOptions{
+		M:              config.AppConfig.HNSWM,
+		EfConstruction: config.AppConfig.HNSWEfConstruction,
+		EfSearch:       config.AppConfig.HNSWEfSearch,
+	}))
+}
+
+// useLoaded switches to s after loading every stored table into it, so that no
+// search has to wait for that.
+func useLoaded(s interface {
+	search.VectorSearch
+	Load(table string, vectors map[string]models.Vector)
+}) {
 	for _, name := range storage.TableNames() {
 		storage.View(name, func(vectors map[string]models.Vector) {
-			exact.Load(name, vectors)
+			s.Load(name, vectors)
 		})
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	Searcher = exact
+	Searcher = s
 }
 
 func currentSearcher() search.VectorSearch {

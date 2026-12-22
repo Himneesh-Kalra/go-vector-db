@@ -13,6 +13,11 @@ type Config struct {
 	LSHK            int    `mapstructure:"lsh_k"`
 	LSHL            int    `mapstructure:"lsh_l"`
 	TCPAddr         string `mapstructure:"tcp_addr"`
+
+	// Zero or less means the default of search.HNSWOptions.
+	HNSWM              int `mapstructure:"hnsw_m"`
+	HNSWEfConstruction int `mapstructure:"hnsw_ef_construction"`
+	HNSWEfSearch       int `mapstructure:"hnsw_ef_search"`
 }
 
 var AppConfig Config
@@ -27,6 +32,9 @@ func LoadConfig() error {
 	viper.SetDefault("search_algorithm", "exact")
 	viper.SetDefault("lsh_k", 10)
 	viper.SetDefault("lsh_l", 5)
+	viper.SetDefault("hnsw_m", 0)
+	viper.SetDefault("hnsw_ef_construction", 0)
+	viper.SetDefault("hnsw_ef_search", 0)
 
 	viper.SetDefault("tcp_addr", "127.0.0.1:6925")
 

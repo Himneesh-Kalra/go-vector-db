@@ -52,17 +52,7 @@ func (s *ExactSearch) Load(name string, vectors map[string]models.Vector) {
 	if t.block != nil {
 		return
 	}
-	dim := models.DominantDim(vectors, "")
-	if dim == 0 {
-		return
-	}
-	block := newVectorBlock(dim)
-	for id, vec := range vectors {
-		if len(vec.Values) == dim {
-			block.set(id, vec.Values)
-		}
-	}
-	t.block = block
+	t.block = loadBlock(vectors)
 }
 
 func (s *ExactSearch) TopK(query []float32, k int, tableName string, table map[string]models.Vector) []Result {
@@ -84,13 +74,7 @@ func (s *ExactSearch) TopK(query []float32, k int, tableName string, table map[s
 	}
 	unit := make([]float32, len(query))
 	unitInto(unit, query)
-	hits := t.block.search(unit, k)
-	results := make([]Result, len(hits))
-	for i, h := range hits {
-		id := t.block.ids[h.slot]
-		results[i] = Result{ID: id, Score: h.score, Values: table[id].Values}
-	}
-	return results
+	return t.block.results(t.block.search(unit, k), table)
 }
 
 func (s *ExactSearch) Upsert(tableName string, vec models.Vector) {

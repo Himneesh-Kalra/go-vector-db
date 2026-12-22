@@ -5,6 +5,8 @@ import (
 	"runtime"
 	"sort"
 	"sync"
+
+	"github.com/Himneesh-Kalra/go-vector-db/server/models"
 )
 
 const (
@@ -20,13 +22,43 @@ type vectorBlock struct {
 	dim    int
 	chunks [][]float32
 	ids    []string // by slot
-	dead   []bool   // by slot: free for a later insert
-	free   []int
+	dead   []bool   // by slot
+	free   []int    // dead slots that a later insert may use
 	slots  map[string]int
+
+	// keepDead leaves the values of dead slots in place, for a graph that still
+	// leads through them. An update then moves the vector to another slot.
+	keepDead bool
 }
 
 func newVectorBlock(dim int) *vectorBlock {
 	return &vectorBlock{dim: dim, slots: make(map[string]int)}
+}
+
+// loadBlock returns a block with the vectors of the most common size, or nil if
+// there are none.
+func loadBlock(vectors map[string]models.Vector) *vectorBlock {
+	dim := models.DominantDim(vectors, "")
+	if dim == 0 {
+		return nil
+	}
+	b := newVectorBlock(dim)
+	for id, vec := range vectors {
+		if len(vec.Values) == dim {
+			b.set(id, vec.Values)
+		}
+	}
+	return b
+}
+
+// results turns hits into search results with the values stored in table.
+func (b *vectorBlock) results(hits []hit, table map[string]models.Vector) []Result {
+	out := make([]Result, len(hits))
+	for i, h := range hits {
+		id := b.ids[h.slot]
+		out[i] = Result{ID: id, Score: h.score, Values: table[id].Values}
+	}
+	return out
 }
 
 func (b *vectorBlock) row(slot int) []float32 {
@@ -34,8 +66,11 @@ func (b *vectorBlock) row(slot int) []float32 {
 	return b.chunks[slot/chunkSlots][start : start+b.dim]
 }
 
-// set stores values, which must have the block's size, under id.
-func (b *vectorBlock) set(id string, values []float32) {
+// set stores values, which must have the block's size, under id and returns their slot.
+func (b *vectorBlock) set(id string, values []float32) int {
+	if b.keepDead {
+		b.remove(id)
+	}
 	slot, ok := b.slots[id]
 	switch {
 	case ok:
@@ -53,6 +88,7 @@ func (b *vectorBlock) set(id string, values []float32) {
 	}
 	b.slots[id] = slot
 	unitInto(b.row(slot), values)
+	return slot
 }
 
 func (b *vectorBlock) remove(id string) {
@@ -62,7 +98,9 @@ func (b *vectorBlock) remove(id string) {
 	}
 	delete(b.slots, id)
 	b.ids[slot], b.dead[slot] = "", true
-	b.free = append(b.free, slot)
+	if !b.keepDead {
+		b.free = append(b.free, slot)
+	}
 }
 
 // search returns the k live slots most similar to query, best first. query must
@@ -134,4 +172,14 @@ func dot(a, b []float32) float32 {
 		s0 += a[i] * b[i]
 	}
 	return s0 + s1 + s2 + s3
+}
+
+// freeDead lets later inserts use the dead slots, except those linked in g.
+func (b *vectorBlock) freeDead(g *graph) {
+	b.free = b.free[:0]
+	for slot, dead := range b.dead {
+		if dead && (g == nil || slot >= len(g.nodes) || !g.nodes[slot].linked) {
+			b.free = append(b.free, slot)
+		}
+	}
 }

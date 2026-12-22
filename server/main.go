@@ -38,6 +38,10 @@ func main() {
 		db.UseExact()
 		fmt.Println("******* Using Exact Search ********")
 
+	case "hnsw":
+		db.UseHNSW()
+		fmt.Println("******* Using HNSW Search ********")
+
 	case "lsh":
 		db.UseLSH(0)
 		fmt.Println("******* Using LSH Search ********")
