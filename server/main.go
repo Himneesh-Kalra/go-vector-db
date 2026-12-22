@@ -34,9 +34,9 @@ func main() {
 	//Algo selection
 
 	switch config.AppConfig.SearchAlgorithm {
-	case "brute":
-		db.UseBrute()
-		fmt.Println("******* Using Brute Search ********")
+	case "exact", "brute":
+		db.UseExact()
+		fmt.Println("******* Using Exact Search ********")
 
 	case "lsh":
 		db.UseLSH(0)

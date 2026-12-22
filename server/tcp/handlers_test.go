@@ -33,7 +33,7 @@ func runHandler(t *testing.T, fn func(net.Conn), expectNewline bool) string {
 func TestDeleteHandlerMissingArgsDoesNotPanic(t *testing.T) {
 	storage.DataDir = t.TempDir()
 	storage.ResetForTest()
-	db.UseBrute()
+	db.UseExact()
 
 	line := runHandler(t, func(c net.Conn) {
 		DeleteHandler(c, []string{"DELETE"})

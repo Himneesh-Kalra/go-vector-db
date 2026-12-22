@@ -2,12 +2,12 @@
 
 # VecDB
 
-VecDB is a lightweight, high-performance vector database built with Go, designed for efficient similarity search over high-dimensional data. It supports both brute-force and locality-sensitive hashing (LSH) based nearest neighbor queries, enabling fast vector retrieval.
+VecDB is a lightweight, high-performance vector database built with Go, designed for efficient similarity search over high-dimensional data. It offers exact nearest neighbor search, which compares a query with every vector using all processor cores, and approximate search with locality-sensitive hashing (LSH).
 
 VecDB offers:
 
 * Support for inserting, querying, and deleting vectors via both HTTP and CLI interfaces
-* Configurable search algorithm (brute or LSH)
+* Configurable search algorithm (exact or LSH)
 * Customizable data storage directories and server ports
 * Interactive CLI with TCP communication
 
@@ -147,14 +147,16 @@ This file contains configuration settings for the server. Example structure:
 {
   "server_port": 6924,
   "data_dir": "/var/lib/vecdb/data",
-  "search_algorithm": "lsh",
+  "search_algorithm": "exact",
   "lsh_k": 6,
   "lsh_l": 5,
   "tcp_addr": "127.0.0.1:6925"
 }
 ```
 
-* `search_algorithm` can be set to either `lsh` (Locality-Sensitive Hashing) or `brute` (brute-force linear search).
+* `search_algorithm` can be set to:
+  * `exact` (default): always returns the true nearest vectors. Search time grows with table size. `brute` means the same.
+  * `lsh`: approximate, using `lsh_k` and `lsh_l`. It can miss many of the nearest vectors.
 
 ### cli\_config.json
 

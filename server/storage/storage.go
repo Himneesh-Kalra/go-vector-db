@@ -194,3 +194,14 @@ func ResetForTest() {
 	defer mu.Unlock()
 	closeAllLocked()
 }
+
+// TableNames lists the tables that are loaded.
+func TableNames() []string {
+	mu.RLock()
+	defer mu.RUnlock()
+	names := make([]string, 0, len(tables))
+	for name := range tables {
+		names = append(names, name)
+	}
+	return names
+}

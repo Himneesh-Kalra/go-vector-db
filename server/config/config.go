@@ -24,7 +24,7 @@ func LoadConfig() error {
 	//defaults
 	viper.SetDefault("server_port", 6924)
 	viper.SetDefault("data_dir", "data")
-	viper.SetDefault("search_algorithm", "brute")
+	viper.SetDefault("search_algorithm", "exact")
 	viper.SetDefault("lsh_k", 10)
 	viper.SetDefault("lsh_l", 5)
 

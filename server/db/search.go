@@ -11,9 +11,8 @@ import (
 
 var (
 	mu       sync.RWMutex
-	Brute    = search.BruteSearch{}
 	LSH      *search.LSHSearch
-	Searcher search.VectorSearch = Brute // default
+	Searcher search.VectorSearch = search.NewExactSearch() // default
 )
 
 func UseLSH(dim int) {
@@ -25,18 +24,23 @@ func UseLSH(dim int) {
 	Searcher = LSH
 }
 
-func UseBrute() {
+// UseExact switches to exact search and loads every stored table into it, so that
+// no search has to wait for that.
+func UseExact() {
+	exact := search.NewExactSearch()
+	for _, name := range storage.TableNames() {
+		storage.View(name, func(vectors map[string]models.Vector) {
+			exact.Load(name, vectors)
+		})
+	}
 	mu.Lock()
 	defer mu.Unlock()
-	Searcher = Brute
+	Searcher = exact
 }
 
 func currentSearcher() search.VectorSearch {
 	mu.RLock()
 	defer mu.RUnlock()
-	if Searcher == nil {
-		return Brute
-	}
 	return Searcher
 }
 

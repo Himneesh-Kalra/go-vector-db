@@ -15,7 +15,7 @@ func setupDB(t *testing.T) {
 	t.Helper()
 	storage.DataDir = t.TempDir()
 	storage.ResetForTest()
-	UseBrute()
+	UseExact()
 }
 
 func TestConcurrentInsertsAllReachDisk(t *testing.T) {
